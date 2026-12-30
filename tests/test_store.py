@@ -75,3 +75,10 @@ def test_damaged_files_are_set_aside(tmp_path):
     (tmp_path / "optimized_games.json").write_text("{oops")
     assert GameStore(tmp_path).games == {}
     assert (tmp_path / "optimized_games.json.corrupt").read_text() == "{oops"
+
+
+def test_tinyfish_key_from_keys_env(tmp_path):
+    (tmp_path / "keys.env").write_text("TINYFISH_API_KEY=tf-1\nSEARCH_PROVIDER=tinyfish\n")
+    settings = Settings(tmp_path)
+    settings.import_keys_env()
+    assert settings.search_keys == {"tinyfish": "tf-1"} and settings.search_provider == "tinyfish"

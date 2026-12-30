@@ -43,6 +43,7 @@ const PROVIDERS: { data: Provider; label: string }[] = [
 
 const SEARCH_PROVIDERS: { data: SearchProvider; label: string }[] = [
   { data: "auto", label: "Auto / Native" },
+  { data: "tinyfish", label: "TinyFish (free key)" },
   { data: "tavily", label: "Tavily" },
   { data: "brave", label: "Brave Search" },
   { data: "duckduckgo", label: "DuckDuckGo Free" },
@@ -184,7 +185,7 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
   const entered = form.api_key.trim();
   const keyHint = settings.key_hints[form.provider];
   const searchHint = settings.search_key_hints[form.search_provider];
-  const searchNeedsKey = form.search_provider === "tavily" || form.search_provider === "brave";
+  const searchNeedsKey = form.search_provider !== "auto" && form.search_provider !== "duckduckgo";
   return (
     <PanelSection title="API Keys & Provider">
       <PanelSectionRow>
@@ -251,7 +252,13 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
             label="Search API Key"
             bIsPassword
             value={form.search_key}
-            description={searchHint ? `Saved: ${searchHint}. Leave empty to keep it.` : "No key: DuckDuckGo is used"}
+            description={
+              searchHint
+                ? `Saved: ${searchHint}. Leave empty to keep it.`
+                : form.search_provider === "tinyfish"
+                  ? "Free key: agent.tinyfish.ai/api-keys. Without a key, DuckDuckGo is used."
+                  : "No key: DuckDuckGo is used"
+            }
             onText={(search_key) => edit({ search_key })}
           />
         </PanelSectionRow>

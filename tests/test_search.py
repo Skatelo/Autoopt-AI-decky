@@ -98,10 +98,11 @@ def test_free_fallback_without_any_key(web):
 
 
 @pytest.mark.parametrize("provider, host, payload", [
+    ("tinyfish", "api.search.tinyfish.ai", {"results": [{"title": "t", "url": "https://a.com/x", "snippet": "c"}]}),
     ("tavily", "api.tavily.com", {"results": [{"title": "t", "url": "https://a.com/x", "content": "c"}]}),
     ("brave", "api.search.brave.com", {"web": {"results": [{"title": "t", "url": "https://a.com/x", "description": "c"}]}}),
 ])
-def test_paid_engines_send_the_key_as_a_header(web, provider, host, payload):
+def test_keyed_engines_send_the_key_as_a_header(web, provider, host, payload):
     web.routes[host] = payload
     results, _ = run(search.research("Test Game", "1", provider, {provider: "sk-search"}))
     assert [r.domain for r in results] == ["a.com"]
@@ -131,3 +132,38 @@ def test_duckduckgo_bot_check_is_reported(web):
     web.routes["duckduckgo.com"] = net.HttpError(202, "")
     with pytest.raises(search.SearchError):
         run(search.duckduckgo("x"))
+
+
+def test_tinyfish_gets_sites_as_a_filter_and_comes_first(web):
+    web.routes["api.search.tinyfish.ai"] = {"results": [{"title": "t", "url": "https://a.com/x", "snippet": "c"}]}
+    run(search.research("Test Game", "1", "auto", {"tavily": "k1", "tinyfish": "k2"}))
+    first, second = [c["params"] for c in web.calls if "tinyfish" in c["url"]]
+    assert "site:" not in first["query"] and "steamdeckhq.com" in first["include_domains"]
+    assert "include_domains" not in second
+    assert not any("tavily" in c["url"] or "duckduckgo" in c["url"] for c in web.calls)
+
+
+def test_tinyfish_limit_falls_back_to_duckduckgo(web):
+    web.routes["api.search.tinyfish.ai"] = net.HttpError(429, "")
+    web.routes["duckduckgo.com"] = DDG
+    results, notes = run(search.research("Test Game", "1", "tinyfish", {"tinyfish": "k"}))
+    assert [r.domain for r in results] == ["steamdeckhq.com"] and "tinyfish: HTTP 429" in notes
+
+
+@pytest.mark.parametrize("answer, ok, text", [
+    (lambda: {"results": []}, True, "TinyFish search works"),
+    (lambda: net.HttpError(401, ""), False, "rejected the search key"),
+    (lambda: net.HttpError(429, ""), True, "at its limit"),
+    (lambda: net.HttpError(503, ""), False, "HTTP 503"),
+    (lambda: net.NetworkError("offline"), False, "did not answer"),
+])
+def test_search_key_check(web, answer, ok, text):
+    web.routes["api.search.tinyfish.ai"] = answer()  # test_net reloads net, so not at import time
+    result = run(search.check("tinyfish", {"tinyfish": "k"}))
+    assert result[0] is ok and text in result[1]
+
+
+def test_search_check_without_a_key_sends_nothing(web):
+    assert run(search.check("auto", {})) == (True, "")
+    assert "no key yet" in run(search.check("tinyfish", {}))[1]
+    assert web.calls == []

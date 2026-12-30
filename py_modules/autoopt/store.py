@@ -10,7 +10,8 @@ import urllib.parse
 from pathlib import Path
 
 PROVIDERS = ("gemini", "openai", "claude", "deepseek", "openrouter")
-SEARCH_PROVIDERS = ("auto", "tavily", "brave", "duckduckgo")
+KEYED_SEARCH = ("tinyfish", "tavily", "brave")  # in the order "auto" tries them
+SEARCH_PROVIDERS = ("auto", *KEYED_SEARCH, "duckduckgo")
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 ENV_AI_KEYS = {
@@ -24,6 +25,7 @@ ENV_AI_KEYS = {
     "CUSTOM_API_KEY": "openrouter",
 }
 ENV_SEARCH_KEYS = {
+    "TINYFISH_API_KEY": "tinyfish",
     "TAVILY_API_KEY": "tavily",
     "BRAVE_API_KEY": "brave",
     "BRAVE_SEARCH_API_KEY": "brave",
@@ -175,8 +177,8 @@ class Settings:
         if len(model) > 200 or not model.isprintable():
             raise ValueError("Invalid model name")
         base_url = check_base_url(str(payload.get("base_url") or self.base_url))
-        if search_key and search_provider not in ("tavily", "brave"):
-            raise ValueError("Choose Tavily or Brave Search before entering a search key")
+        if search_key and search_provider not in KEYED_SEARCH:
+            raise ValueError("Choose TinyFish, Tavily or Brave Search before entering a search key")
 
         if provider == "openrouter" and base_url != self.base_url and not api_key:
             # A key belongs to the server it was entered for.

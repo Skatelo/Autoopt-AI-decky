@@ -8,6 +8,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from . import net
+from .store import KEYED_SEARCH
 
 SITES = ("pcgamingwiki.com", "protondb.com", "steamdeckhq.com", "reddit.com")
 _BROWSER = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
@@ -44,6 +45,20 @@ def queries(game: str) -> list[str]:
 
 def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", "", text))).strip()
+
+
+async def tinyfish(query: str, key: str) -> list[Result]:
+    # Site filters are a separate parameter here, not part of the query.
+    text, _, sites = query.partition(" (site:")
+    data = await net.request_json(
+        "GET", "https://api.search.tinyfish.ai/",
+        headers={"X-API-Key": key},
+        params={"query": text, "language": "en", **({"include_domains": ",".join(SITES)} if sites else {})},
+    )
+    return [
+        Result(_clean(str(r.get("title", ""))), str(r.get("url", "")), _clean(str(r.get("snippet", ""))))
+        for r in data.get("results", [])
+    ][:6]
 
 
 async def tavily(query: str, key: str) -> list[Result]:
@@ -187,15 +202,38 @@ async def protondb(appid: str) -> list[Result]:
     return [Result("ProtonDB summary", f"https://www.protondb.com/app/{appid}", text)]
 
 
-_ENGINES = {"tavily": tavily, "brave": brave, "duckduckgo": duckduckgo}
+_ENGINES = {"tinyfish": tinyfish, "tavily": tavily, "brave": brave, "duckduckgo": duckduckgo}
+_LABELS = {"tinyfish": "TinyFish", "tavily": "Tavily", "brave": "Brave Search"}
+
+
+def _order(provider: str, keys: dict[str, str]) -> list[str]:
+    """Engines to try. DuckDuckGo needs no key, so it is always the last resort."""
+    wanted = KEYED_SEARCH if provider == "auto" else (provider,)
+    return [name for name in wanted if name in KEYED_SEARCH and keys.get(name)] + ["duckduckgo"]
+
+
+async def check(provider: str, keys: dict[str, str]) -> tuple[bool, str]:
+    """Try the saved search key with one real search. Returns success and a message for the user."""
+    name = _order(provider, keys)[0]
+    if name == "duckduckgo":
+        return True, f"{_LABELS[provider]} has no key yet, so DuckDuckGo is used." if provider in KEYED_SEARCH else ""
+    label = _LABELS[name]
+    try:
+        await _ENGINES[name]("Steam Deck", keys[name])
+    except net.HttpError as error:
+        if error.status == 429:
+            return True, f"{label} search is at its limit right now. DuckDuckGo is used until it resets."
+        problem = "rejected the search key" if error.status == 401 else f"search failed (HTTP {error.status})"
+    except (net.NetworkError, KeyError, TypeError, AttributeError):
+        problem = "search did not answer"
+    else:
+        return True, f"{label} search works."
+    return False, f"But {label} {problem}. DuckDuckGo is used instead."
 
 
 async def research(game: str, appid: str, provider: str, keys: dict[str, str]) -> tuple[list[Result], list[str]]:
     """Search with the best available engine. Returns results and notes on what failed."""
-    order = [provider] if provider != "auto" else ["tavily", "brave"]
-    order = [name for name in order if name == "duckduckgo" or keys.get(name)]
-    if "duckduckgo" not in order:
-        order.append("duckduckgo")
+    order = _order(provider, keys)
 
     async def web() -> tuple[list[Result], list[str]]:
         notes = []

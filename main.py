@@ -3,7 +3,7 @@ from pathlib import Path
 
 import decky
 
-from autoopt import ai_client
+from autoopt import ai_client, search
 from autoopt.engine import Engine
 
 
@@ -57,7 +57,11 @@ class Plugin:
         except ai_client.AIError as error:
             return {"ok": False, "message": str(error)}
         await self.engine.keys_changed()
-        return {"ok": True, "message": message}
+        settings, ok = self.engine.settings, True
+        if settings.web_search:
+            ok, note = await search.check(settings.search_provider, settings.search_keys)
+            message = f"{message} {note}".strip()
+        return {"ok": ok, "message": message}
 
     async def game_closed(self, appid: str) -> None:
         await self.engine.game_closed(str(appid))

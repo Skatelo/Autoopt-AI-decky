@@ -1,7 +1,7 @@
 import { callable } from "@decky/api";
 
 export type Provider = "gemini" | "openai" | "claude" | "deepseek" | "openrouter";
-export type SearchProvider = "auto" | "tavily" | "brave" | "duckduckgo";
+export type SearchProvider = "auto" | "tinyfish" | "tavily" | "brave" | "duckduckgo";
 
 export type Status =
   | "new"
