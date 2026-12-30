@@ -51,6 +51,10 @@ class Unavailable(AIError):
     """Offline, rate limited or overloaded: worth retrying later."""
 
 
+class SearchUnavailable(Unavailable):
+    """Gemini refused a request with Google Search. The free tier always does, with HTTP 429."""
+
+
 @dataclass
 class Answer:
     text: str
@@ -190,7 +194,9 @@ def _explain(error: net.HttpError, settings: Settings) -> AIError:
         return KeyProblem(f"The account has no credit left. {message}".strip())
     if error.status == 404:
         return AIError(f"Model or endpoint not found. {message}".strip())
-    if error.status in (408, 409, 429) or error.status >= 500:
+    if error.status == 429:
+        return Unavailable(f"Rate limit or quota reached (HTTP 429). Try again later. {message}".strip())
+    if error.status in (408, 409) or error.status >= 500:
         return Unavailable(f"Provider is busy (HTTP {error.status}). {message}".strip())
     return AIError(f"Request refused (HTTP {error.status}). {message}".strip())
 
@@ -213,6 +219,8 @@ async def complete(
             wait = 2.0 * 3**attempt
         except net.HttpError as error:
             problem = _explain(error, settings)
+            if search and error.status == 429:
+                raise SearchUnavailable(str(problem)) from None
             wait = error.retry_after if error.retry_after is not None else 2.0 * 3**attempt
             if error.status in (400, 422) and schema and not isinstance(problem, KeyProblem):
                 # Older models and custom servers may lack JSON mode. The answer is validated anyway.
@@ -237,5 +245,14 @@ async def complete(
 
 
 async def test(settings: Settings) -> str:
-    """Prove that key, endpoint and model work. Returns the model name."""
-    return (await complete(settings, "You are a connection test.", "Reply with the single word OK.", retries=0)).model
+    """Prove that key, endpoint, model and search work. Returns a message for the user."""
+    request = "You are a connection test.", "Reply with the single word OK."
+    message = f"The key works. Connected to {(await complete(settings, *request, retries=0)).model}."
+    if settings.google_search():
+        try:
+            await complete(settings, *request, search=True, retries=0)
+        except SearchUnavailable:
+            message += " Google Search needs a paid Gemini plan, so free game guides are used instead."
+        except AIError:
+            pass  # the key itself is proven, and a busy search is handled per game
+    return message

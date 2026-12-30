@@ -110,6 +110,16 @@ def test_prompt_has_context_but_no_private_data(rig):
     assert "SecretName" not in body["input"] and str(rig.world.home) not in body["input"]
 
 
+def test_free_gemini_key_falls_back_to_free_sources(rig):
+    refused = net.HttpError(429, "{}", 30.0)
+    rig.web.routes["googleapis"] = lambda k: refused if "tools" in k["json_body"] else gemini(GOOD, ["protondb.com"])
+    rig.web.routes["protondb.com/api"] = {"tier": "gold", "trendingTier": "gold", "total": 9}
+    record = rig.close()
+    assert record["status"] == "optimized" and record["sources"] == ["protondb.com"]
+    asked = [call["json_body"] for call in rig.web.calls if "googleapis" in call["url"]]
+    assert len(asked) == 2 and "ProtonDB tier gold" in asked[1]["input"] and "ProtonDB tier" not in asked[0]["input"]
+
+
 def test_stack_rules_are_enforced_and_neighbours_untouched(rig):
     options = rig.world.launch_options("~/.local/bin/mako-run %command%")
     opti = rig.world.write(rig.world.install / "OptiScaler.ini", "[FrameGen]\nFGInput=auto\n")

@@ -43,6 +43,13 @@ def test_invalid_input_changes_nothing(tmp_path, payload):
     assert settings.provider == "gemini" and settings.api_keys == {}
 
 
+@pytest.mark.parametrize("pasted", [f'"{KEY}"', f"\ufeff{KEY}\u200b\r\n", f" '{KEY}' "])
+def test_characters_copied_along_with_a_key_are_dropped(tmp_path, pasted):
+    settings = Settings(tmp_path)
+    settings.update({"api_key": pasted})
+    assert settings.api_keys["gemini"] == KEY
+
+
 def test_key_is_not_sent_to_a_new_endpoint(tmp_path):
     settings = Settings(tmp_path)
     settings.update({"provider": "openrouter", "api_key": KEY})

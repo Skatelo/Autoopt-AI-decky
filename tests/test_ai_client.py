@@ -71,6 +71,23 @@ def test_gemini_uses_native_google_search_and_returns_cited_domains(web, setting
     assert "tools" not in web.calls[-1]["json_body"]
 
 
+FREE_TIER = net.HttpError(429, json.dumps({"error": {"message": "You exceeded your current quota"}}), 30.0)
+
+
+def test_free_tier_is_tested_without_google_search(web, settings):
+    web.routes["interactions"] = lambda k: FREE_TIER if "tools" in k["json_body"] else GEMINI
+    message = asyncio.run(ai_client.test(settings))
+    assert "The key works. Connected to gemini-helium." in message and "free game guides" in message
+    with pytest.raises(ai_client.SearchUnavailable):
+        ask(settings, search=True)
+    web.routes["interactions"] = GEMINI
+    assert asyncio.run(ai_client.test(settings)) == "The key works. Connected to gemini-helium."
+    web.routes["interactions"] = FREE_TIER  # the quota itself is used up
+    with pytest.raises(ai_client.Unavailable) as caught:
+        asyncio.run(ai_client.test(settings))
+    assert type(caught.value) is ai_client.Unavailable
+
+
 def test_custom_endpoint_without_key(web, settings):
     settings.provider, settings.base_url = "openrouter", "http://192.168.1.5:11434/v1"
     settings.api_keys.clear()

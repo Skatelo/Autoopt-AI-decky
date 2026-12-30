@@ -280,22 +280,26 @@ class Engine:
             await self._set(appid, status="needs_key", message="Add an AI API key to optimize this game")
             return
 
-        # ---- research
+        # ---- research and ask
         settings = self.settings
-        native = settings.web_search and settings.provider == "gemini" and settings.search_provider == "auto"
-        results: list[search.Result] = []
-        if settings.web_search and not native:
-            await self._set(appid, message="Searching the web")
-            results, notes = await search.research(game.name, appid, settings.search_provider, settings.search_keys)
-            for note in notes:
-                self._log.info("Search: %s", settings.redact(note))
+        native = settings.google_search()
 
-        # ---- ask
-        await self._set(appid, message="Asking the AI")
-        request = prompt.build(game, self.hardware, context, described, results, native)
-        answer = await ai_client.complete(
-            settings, prompt.SYSTEM, request, schema=patcher.PLAN_SCHEMA, search=native
-        )
+        async def ask() -> tuple[list[search.Result], str, ai_client.Answer]:
+            results: list[search.Result] = []
+            if settings.web_search and not native:
+                results = await self._research(game)
+            await self._set(appid, message="Asking the AI")
+            request = prompt.build(game, self.hardware, context, described, results, native)
+            return results, request, await ai_client.complete(
+                settings, prompt.SYSTEM, request, schema=patcher.PLAN_SCHEMA, search=native
+            )
+
+        try:
+            results, request, answer = await ask()
+        except ai_client.SearchUnavailable:
+            self._log.info("Google Search is not available for this key, using free sources")
+            native = False
+            results, request, answer = await ask()
         try:
             plan = patcher.parse_plan(answer.text)
         except patcher.PlanError as error:
@@ -355,6 +359,14 @@ class Engine:
             attempts=0,
             retry_at=0,
         )
+
+    async def _research(self, game: detector.Game) -> list[search.Result]:
+        settings = self.settings
+        await self._set(game.appid, message="Searching the web")
+        results, notes = await search.research(game.name, game.appid, settings.search_provider, settings.search_keys)
+        for note in notes:
+            self._log.info("Search: %s", settings.redact(note))
+        return results
 
     # ------------------------------------------------------------ restore
 

@@ -6,7 +6,7 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 
 1. **Trigger.** You close a game, or a new game finishes installing and already has config files. Each game is optimized once. Games that were installed before the plugin are handled the next time you close them.
 2. **Scan.** It finds graphics `.ini` / `.cfg` / `.json` files in the Proton prefix and the install folder, and detects your device, CPU, graphics card, memory, display, and MAKO, OptiScaler, LSFG-VK or MultiFrameGen.
-3. **Research.** Gemini uses Google Search. Other providers get results from SteamDeckHQ, PCGamingWiki and ProtonDB, plus Tavily, Brave or DuckDuckGo.
+3. **Research.** With a paid Gemini key, Gemini uses Google Search. Free Gemini keys and all other providers get results from SteamDeckHQ, PCGamingWiki and ProtonDB, plus Tavily, Brave or DuckDuckGo.
 4. **Ask.** The AI returns strict JSON edits. Every edit is checked on the device; anything unsafe is dropped.
 5. **Back up, then write.** The original is stored first. Only the changed values are replaced, so comments and formatting stay the same.
 
@@ -20,7 +20,11 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 
 ## API keys
 
-Enter a key in the plugin and press **Test Connection**. Or put a `keys.env` file in `~/homebrew/settings/autoopt-ai/` and restart Decky:
+Select **AI API Key**, then type the key or use **Paste** on the on-screen keyboard. The text below the field shows how many characters arrived. Press **Save & Test Key**: it sends a real request and tells you whether the key works.
+
+A free key from [Google AI Studio](https://aistudio.google.com/apikey) is enough. Google Search is not part of the free tier, so the plugin then uses SteamDeckHQ, PCGamingWiki, ProtonDB and DuckDuckGo. On the free tier, Google may use what you send to improve its products.
+
+Or put a `keys.env` file in `~/homebrew/settings/autoopt-ai/` and restart Decky:
 
 ```ini
 GEMINI_API_KEY=...
@@ -88,7 +92,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 pnpm run typecheck
 ```
 
-To publish a release, raise `version` in `package.json` and push a matching tag such as `v1.1.0`. GitHub Actions tests, builds and attaches the ZIP.
+To publish a release, raise `version` in `package.json` and push a matching tag such as `v1.1.1`. GitHub Actions tests, builds and attaches the ZIP.
 
 | File | Purpose |
 | --- | --- |

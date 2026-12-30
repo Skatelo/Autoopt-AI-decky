@@ -66,10 +66,10 @@ def load_json(path: Path) -> dict:
 
 
 def clean_secret(value: object) -> str:
-    """Strip whitespace; reject anything that could not be sent as a header."""
-    text = str(value or "").strip()
+    """Strip what gets copied along with a key; reject anything that could not be sent as a header."""
+    text = str(value or "").strip(" \t\r\n\"'`\u00a0\u200b\u200e\u200f\u2060\ufeff")
     if len(text) > 512 or not text.isascii() or not text.isprintable() or " " in text:
-        raise ValueError("API key contains invalid characters")
+        raise ValueError("The API key contains spaces or invalid characters. Paste only the key.")
     return text
 
 
@@ -140,6 +140,10 @@ class Settings:
         if self.api_keys.get(self.provider):
             return True
         return self.provider == "openrouter" and self.base_url != OPENROUTER_URL
+
+    def google_search(self) -> bool:
+        """Gemini can search by itself, but only on a paid plan."""
+        return self.web_search and self.provider == "gemini" and self.search_provider == "auto"
 
     def public(self) -> dict:
         """What the UI may see: never a key, only its last four characters."""

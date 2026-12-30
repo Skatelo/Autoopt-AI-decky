@@ -41,7 +41,8 @@ class Plugin:
             self.engine.settings.update(payload)
         except ValueError as error:
             return {"ok": False, "message": str(error)}
-        await self.engine.keys_changed()
+        if not self.engine.settings.ready():
+            return {"ok": False, "message": "No API key arrived. Type or paste it into AI API Key first."}
         return {"ok": True, "message": "Saved"}
 
     async def forget_key(self, kind: str, provider: str) -> dict:
@@ -52,11 +53,11 @@ class Plugin:
 
     async def test_connection(self) -> dict:
         try:
-            model = await ai_client.test(self.engine.settings)
+            message = await ai_client.test(self.engine.settings)
         except ai_client.AIError as error:
             return {"ok": False, "message": str(error)}
         await self.engine.keys_changed()
-        return {"ok": True, "message": f"Connected to {model}"}
+        return {"ok": True, "message": message}
 
     async def game_closed(self, appid: str) -> None:
         await self.engine.game_closed(str(appid))

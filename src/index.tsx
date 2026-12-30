@@ -7,7 +7,6 @@ import {
   PanelSectionRow,
   Router,
   Spinner,
-  TextField,
   ToggleField,
   staticClasses,
 } from "@decky/ui";
@@ -31,6 +30,7 @@ import {
   setToggle,
   testConnection,
 } from "./api";
+import { PasteField } from "./PasteField";
 import { watchGames } from "./lifecycle";
 
 const PROVIDERS: { data: Provider; label: string }[] = [
@@ -174,17 +174,14 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
       setBusy(false);
     }
   };
-  const save = async () => {
+  const saveAndTest = async () => {
     const saved = await saveKeys(form);
-    if (saved.ok) edit({ api_key: "", search_key: "" });
-    return saved;
-  };
-  // Testing always covers what is on screen, so unsaved input is saved first.
-  const test = async () => {
-    const saved = await save();
-    return saved.ok ? testConnection() : saved;
+    if (!saved.ok) return saved;
+    edit({ api_key: "", search_key: "" });
+    return testConnection();
   };
 
+  const entered = form.api_key.trim();
   const keyHint = settings.key_hints[form.provider];
   const searchHint = settings.search_key_hints[form.search_provider];
   const searchNeedsKey = form.search_provider === "tavily" || form.search_provider === "brave";
@@ -206,29 +203,36 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
         />
       </PanelSectionRow>
       <PanelSectionRow>
-        <TextField
+        <PasteField
           label="AI API Key"
           bIsPassword
+          catchPaste
           value={form.api_key}
-          description={keyHint ? `Saved: ${keyHint}. Leave empty to keep it.` : "No key saved"}
-          onChange={(event) => edit({ api_key: event.target.value })}
+          description={
+            entered
+              ? `${entered.length} characters entered, ending in ${entered.slice(-4)}. Now press Save & Test Key.`
+              : keyHint
+                ? `Saved: ${keyHint}. Leave empty to keep it.`
+                : "No key saved. Type it, or use Paste on the on-screen keyboard."
+          }
+          onText={(api_key) => edit({ api_key })}
         />
       </PanelSectionRow>
       <PanelSectionRow>
-        <TextField
+        <PasteField
           label="Model Name"
           value={form.model}
           description={`Empty = always the newest (now ${state.default_models[form.provider]})`}
-          onChange={(event) => edit({ model: event.target.value })}
+          onText={(model) => edit({ model })}
         />
       </PanelSectionRow>
       {form.provider === "openrouter" && (
         <PanelSectionRow>
-          <TextField
+          <PasteField
             label="Endpoint"
             value={form.base_url}
             description="OpenRouter, or any OpenAI-compatible URL ending in /v1"
-            onChange={(event) => edit({ base_url: event.target.value })}
+            onText={(base_url) => edit({ base_url })}
           />
         </PanelSectionRow>
       )}
@@ -243,23 +247,18 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
       </PanelSectionRow>
       {searchNeedsKey && (
         <PanelSectionRow>
-          <TextField
+          <PasteField
             label="Search API Key"
             bIsPassword
             value={form.search_key}
             description={searchHint ? `Saved: ${searchHint}. Leave empty to keep it.` : "No key: DuckDuckGo is used"}
-            onChange={(event) => edit({ search_key: event.target.value })}
+            onText={(search_key) => edit({ search_key })}
           />
         </PanelSectionRow>
       )}
       <PanelSectionRow>
-        <ButtonItem layout="below" disabled={busy} onClick={() => run(save)}>
-          Save Keys
-        </ButtonItem>
-      </PanelSectionRow>
-      <PanelSectionRow>
-        <ButtonItem layout="below" disabled={busy} onClick={() => run(test)}>
-          {busy ? "Working…" : "Test Connection"}
+        <ButtonItem layout="below" disabled={busy} onClick={() => run(saveAndTest)}>
+          {busy ? "Testing…" : "Save & Test Key"}
         </ButtonItem>
       </PanelSectionRow>
       {result && (
