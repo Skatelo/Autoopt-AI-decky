@@ -1,0 +1,92 @@
+import { callable } from "@decky/api";
+
+export type Provider = "gemini" | "openai" | "claude" | "deepseek" | "openrouter";
+export type SearchProvider = "auto" | "tavily" | "brave" | "duckduckgo";
+
+export type Status =
+  | "new"
+  | "queued"
+  | "working"
+  | "waiting"
+  | "optimized"
+  | "restored"
+  | "no_config"
+  | "needs_key"
+  | "skipped"
+  | "error"
+  | "uninstalled";
+
+export interface StackItem {
+  id: string;
+  name: string;
+  active: boolean;
+}
+
+export interface Change {
+  file: string;
+  section: string;
+  key: string;
+  old: string | null;
+  new: string;
+  reason: string;
+}
+
+export interface GameRecord {
+  appid: string;
+  name: string;
+  status: Status;
+  message?: string;
+  summary?: string;
+  stack?: StackItem[];
+  sources?: string[];
+  changes?: Change[];
+  time?: number;
+  has_backup?: boolean;
+  updated?: boolean;
+}
+
+export interface PluginState {
+  settings: {
+    auto_optimize: boolean;
+    web_search: boolean;
+    provider: Provider;
+    search_provider: SearchProvider;
+    models: Partial<Record<Provider, string>>;
+    base_url: string;
+    key_hints: Partial<Record<Provider, string>>;
+    search_key_hints: Partial<Record<SearchProvider, string>>;
+    ready: boolean;
+  };
+  default_models: Record<Provider, string>;
+  hardware: { model?: string; name?: string; gpu?: string; refresh_hz?: number };
+  games: GameRecord[];
+  last: string;
+  busy: string;
+  settings_dir: string;
+}
+
+export interface KeyForm {
+  provider: Provider;
+  model: string;
+  api_key: string;
+  base_url: string;
+  search_provider: SearchProvider;
+  search_key: string;
+}
+
+export interface Result {
+  ok: boolean;
+  message: string;
+}
+
+export const UPDATE_EVENT = "autoopt_update";
+
+export const getState = callable<[], PluginState>("get_state");
+export const setToggle = callable<[name: "auto_optimize" | "web_search", value: boolean], PluginState>("set_toggle");
+export const saveKeys = callable<[form: KeyForm], Result>("save_keys");
+export const forgetKey = callable<[kind: "ai" | "search", provider: string], Result>("forget_key");
+export const testConnection = callable<[], Result>("test_connection");
+export const gameClosed = callable<[appid: string], void>("game_closed");
+export const launchFinished = callable<[appid: string], void>("launch_finished");
+export const reoptimize = callable<[appid: string], Result>("reoptimize");
+export const restore = callable<[appid: string], Result>("restore");

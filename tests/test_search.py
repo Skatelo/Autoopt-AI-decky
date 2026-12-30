@@ -1,0 +1,133 @@
+import asyncio
+import json
+
+import pytest
+
+from autoopt import net, search
+
+DDG = """
+<div class="links_main links_deep result__body">
+ <h2><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fsteamdeckhq.com%2Fgame%2F&amp;rut=x">Best &amp; settings</a></h2>
+ <a class="result__snippet" href="x">Set <b>shadows</b> to low</a>
+</div>
+<div class="result__body"><a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Ad</a></div>
+"""
+WIKI = """Intro
+==Availability==
+Buy it
+==Video==
+{{Image|x.png|y}}
+|vsync = true
+|hdr = unknown
+'''Fog''' see [[Glossary:Fog|fog page]]<ref>junk</ref>
+===Sub===
+Tweak [https://x.y Engine.ini]
+==Audio==
+Loud
+"""
+
+
+def run(coroutine):
+    return asyncio.run(coroutine)
+
+
+def wiki_routes(web, title="Test Game"):
+    def answer(kwargs):
+        if kwargs["params"]["action"] == "query":
+            return {"query": {"search": [{"title": title}]}}
+        return {"parse": {"wikitext": {"*": WIKI}}}
+
+    web.routes["pcgamingwiki.com"] = answer
+
+
+def test_queries_target_the_high_signal_sites():
+    text = " ".join(search.queries("Test Game\u2122"))
+    for part in ("Test Game", "steamdeckhq.com", "protondb.com", "r/SteamDeck", "r/SteamOS", "PCGamingWiki",
+                 "optimized settings", "stutter fix", "config file"):
+        assert part in text
+    assert "\u2122" not in text
+
+
+def test_duckduckgo_parser():
+    (result,) = search.parse_duckduckgo(DDG)
+    assert (result.title, result.url, result.snippet) == ("Best & settings", "https://steamdeckhq.com/game/", "Set shadows to low")
+
+
+def test_wiki_excerpt_keeps_useful_sections_only():
+    text = search.wiki_excerpt(WIKI)
+    assert "Fog see fog page" in text and "Tweak Engine.ini" in text and "vsync = true" in text
+    for junk in ("Buy it", "Loud", "junk", "x.png", "hdr"):
+        assert junk not in text
+
+
+def test_wiki_ignores_similarly_named_games(web):
+    wiki_routes(web, "Test Game 2")
+    assert run(search.pcgamingwiki("Test Game")) == []
+
+
+def deckhq(title):
+    settings = {"device": "Steam Deck", "title": "OLED", "fps_cap": 45, "fps_refresh_rate": 90,
+                "game_settings": "<p>Shadows: Low<br />\nFog: Off</p>"}
+    return [{"title": {"rendered": title}, "link": "https://steamdeckhq.com/g/", "acf": {"steamos_settings": [{"steamos_setting": settings}]}}]
+
+
+def test_steamdeckhq_structured_settings(web):
+    for title, wanted in (("Test Game", 1), ("Test Game: Ultimate Edition", 1), ("Test Game: The Sequel", 0), ("Other", 0)):
+        web.routes["wp-json"] = json.dumps(deckhq(title))
+        assert len(run(search.steamdeckhq("Test Game"))) == wanted
+    web.routes["wp-json"] = json.dumps(deckhq("Test Game"))
+    (result,) = run(search.steamdeckhq("Test Game"))
+    assert result.snippet == "Steam Deck OLED: Shadows: Low; Fog: Off (FPS cap 45, 90 Hz)"
+
+
+def test_one_blocked_query_keeps_the_other_results(web):
+    answers = iter([DDG, net.HttpError(202, "")])
+    web.routes["duckduckgo.com"] = lambda _: next(answers)
+    results, notes = run(search.research("Test Game", "1", "duckduckgo", {}))
+    assert [r.domain for r in results] == ["steamdeckhq.com"]
+    assert any("bot check" in note for note in notes)
+
+
+def test_free_fallback_without_any_key(web):
+    wiki_routes(web)
+    web.routes["duckduckgo.com"] = DDG
+    web.routes["protondb.com"] = {"tier": "gold", "trendingTier": "platinum", "total": 5}
+    results, notes = run(search.research("Test Game", "1", "auto", {}))
+    assert [r.domain for r in results] == ["pcgamingwiki.com", "steamdeckhq.com", "protondb.com"]
+    assert not any("duckduckgo" in note for note in notes)
+
+
+@pytest.mark.parametrize("provider, host, payload", [
+    ("tavily", "api.tavily.com", {"results": [{"title": "t", "url": "https://a.com/x", "content": "c"}]}),
+    ("brave", "api.search.brave.com", {"web": {"results": [{"title": "t", "url": "https://a.com/x", "description": "c"}]}}),
+])
+def test_paid_engines_send_the_key_as_a_header(web, provider, host, payload):
+    web.routes[host] = payload
+    results, _ = run(search.research("Test Game", "1", provider, {provider: "sk-search"}))
+    assert [r.domain for r in results] == ["a.com"]
+    calls = [c for c in web.calls if host in c["url"]]
+    assert len(calls) == 2
+    for call in calls:
+        assert any("sk-search" in value for value in call["headers"].values())
+        assert "sk-search" not in call["url"] + str(call.get("params")) + str(call.get("json_body"))
+    assert not any("duckduckgo" in c["url"] for c in web.calls)
+
+
+def test_failed_engine_falls_back_to_duckduckgo(web):
+    web.routes["api.tavily.com"] = net.HttpError(401, "")
+    web.routes["duckduckgo.com"] = DDG
+    results, notes = run(search.research("Test Game", "1", "tavily", {"tavily": "bad"}))
+    assert [r.domain for r in results] == ["steamdeckhq.com"]
+    assert "tavily: HTTP 401" in notes
+
+
+def test_everything_offline_is_not_an_error(web):
+    web.routes[""] = net.NetworkError("offline")
+    results, notes = run(search.research("Test Game", "1", "auto", {}))
+    assert results == [] and notes
+
+
+def test_duckduckgo_bot_check_is_reported(web):
+    web.routes["duckduckgo.com"] = net.HttpError(202, "")
+    with pytest.raises(search.SearchError):
+        run(search.duckduckgo("x"))

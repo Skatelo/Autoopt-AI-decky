@@ -1,0 +1,509 @@
+"""Read-only discovery: Steam libraries, hardware, config files and the plugin stack.
+
+Every function here blocks on the filesystem; callers run them in a worker thread.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+MAX_CONFIG_BYTES = 1024 * 1024
+MAX_CONFIGS = 6
+MAX_WALK_ENTRIES = 60_000
+
+# ---------------------------------------------------------------- Steam files
+
+_VDF_TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|([{}])|//[^\n]*|([^\s{}"]+)')
+
+
+def parse_vdf(text: str) -> dict:
+    """Parse Valve KeyValues text. Keys are lower-cased because Steam's casing varies."""
+    root: dict = {}
+    stack = [root]
+    key = None
+    for match in _VDF_TOKEN.finditer(text):
+        quoted, brace, bare = match.groups()
+        if brace == "{":
+            if key is None:
+                raise ValueError("unexpected { in VDF")
+            child = stack[-1].get(key)
+            if not isinstance(child, dict):
+                child = stack[-1][key] = {}
+            stack.append(child)
+            key = None
+        elif brace == "}":
+            if len(stack) == 1:
+                raise ValueError("unexpected } in VDF")
+            stack.pop()
+            key = None
+        elif quoted is not None or bare is not None:
+            token = re.sub(r"\\(.)", r"\1", quoted) if quoted is not None else bare
+            if key is None:
+                key = token.lower()
+            else:
+                stack[-1][key] = token
+                key = None
+    if len(stack) != 1:
+        raise ValueError("unterminated VDF block")
+    return root
+
+
+def _read_vdf(path: Path) -> dict:
+    try:
+        return parse_vdf(path.read_text("utf-8", "replace"))
+    except (OSError, ValueError):
+        return {}
+
+
+def steam_root(home: Path) -> Path:
+    for relative in (".local/share/Steam", ".steam/steam", ".steam/root"):
+        if (home / relative / "steamapps").is_dir():
+            return home / relative
+    return home / ".local/share/Steam"
+
+
+def libraries(root: Path) -> list[Path]:
+    """All mounted Steam libraries: internal drive and SD cards."""
+    found = [root]
+    for source in (root / "steamapps/libraryfolders.vdf", root / "config/libraryfolders.vdf"):
+        folders = _read_vdf(source).get("libraryfolders", {})
+        for entry in folders.values() if isinstance(folders, dict) else ():
+            path = entry.get("path") if isinstance(entry, dict) else entry  # old format: plain string
+            if isinstance(path, str) and path.startswith("/"):
+                found.append(Path(path))
+    unique = {}
+    for library in found:
+        if (library / "steamapps").is_dir():
+            unique.setdefault(os.path.realpath(library), library)
+    return list(unique.values())
+
+
+@dataclass
+class Game:
+    appid: str
+    name: str
+    library: Path
+    install_dir: Path
+    installed: bool
+    buildid: str = ""
+
+
+_TOOL_NAMES = re.compile(
+    r"^(Proton\b|Steam Linux Runtime|Steamworks Common|SteamVR\b|Steam Controller|Lossless Scaling$)", re.I
+)
+
+
+def installed_games(root: Path) -> dict[str, Game]:
+    games: dict[str, Game] = {}
+    for library in libraries(root):
+        for manifest in (library / "steamapps").glob("appmanifest_*.acf"):
+            state = _read_vdf(manifest).get("appstate", {})
+            appid, name = state.get("appid", ""), state.get("name", "")
+            folder = state.get("installdir", "")
+            if not (isinstance(appid, str) and appid.isascii() and appid.isdigit() and name and folder):
+                continue
+            if _TOOL_NAMES.match(name) or folder in (".", "..") or "/" in folder:
+                continue
+            flags = state.get("stateflags", "0")
+            games[appid] = Game(
+                appid=appid,
+                name=name,
+                library=library,
+                install_dir=library / "steamapps/common" / folder,
+                installed=flags.isdigit() and bool(int(flags) & 4),
+                buildid=str(state.get("buildid", "")),
+            )
+    return games
+
+
+def is_running(appid: str, proc: Path = Path("/proc")) -> bool:
+    """Steam starts every game through ``reaper SteamLaunch AppId=<id>``."""
+    needle = f"AppId={appid}".encode()
+    for entry in proc.iterdir():
+        if entry.name.isdigit():
+            try:
+                arguments = (entry / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if needle in arguments and b"SteamLaunch" in arguments:
+                return True
+    return False
+
+
+def launch_options(root: Path, appid: str) -> str:
+    """Read (never write) the game's launch options from localconfig.vdf."""
+    files = []
+    for path in root.glob("userdata/*/config/localconfig.vdf"):
+        try:
+            files.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    for _, path in sorted(files, reverse=True):
+        node = _read_vdf(path).get("userlocalconfigstore", {})
+        for key in ("software", "valve", "steam", "apps", appid):
+            node = node.get(key, {}) if isinstance(node, dict) else {}
+        if isinstance(node, dict) and node:
+            options = node.get("launchoptions", "")
+            return options if isinstance(options, str) else ""
+    return ""
+
+
+# ---------------------------------------------------------------- hardware
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
+def edid_refresh(edid: bytes) -> int:
+    """Highest vertical refresh rate advertised by an EDID base block, or 0."""
+    if len(edid) < 128 or edid[:8] != b"\x00\xff\xff\xff\xff\xff\xff\x00":
+        return 0
+    best = 0
+    for offset in (54, 72, 90, 108):
+        block = edid[offset : offset + 18]
+        clock = int.from_bytes(block[0:2], "little") * 10_000
+        if clock:
+            width = block[2] + ((block[4] & 0xF0) << 4) + block[3] + ((block[4] & 0x0F) << 8)
+            height = block[5] + ((block[7] & 0xF0) << 4) + block[6] + ((block[7] & 0x0F) << 8)
+            if width and height:
+                best = max(best, round(clock / (width * height)))
+        elif block[3] == 0xFD:  # display range limits; flag bit 1 adds 255 to the maximum rate
+            best = max(best, block[6] + (255 if block[4] & 0x02 else 0))
+    return best
+
+
+_GPU_VENDORS = {"1002": "AMD", "10de": "NVIDIA", "8086": "Intel"}
+
+
+def gpu_name(vendor: str, device: str, revision: str, share: Path) -> str:
+    """Marketing name from the ID lists SteamOS ships; the raw PCI ID if they do not know the card."""
+    brand = _GPU_VENDORS.get(vendor, "")
+    if brand == "AMD":  # one AMD device ID covers several cards; the revision tells them apart
+        exact = re.search(
+            rf"^{device},\s*{revision},\s*(.+)$", _read(share / "libdrm/amdgpu.ids"), re.I | re.M
+        )
+        if exact:
+            return exact.group(1).strip()
+    block = re.search(rf"^{vendor}  .*\n((?:[\t#].*\n)*)", _read(share / "hwdata/pci.ids") + "\n", re.M)
+    found = re.search(rf"^\t{device}  (.+)$", block.group(1), re.M) if block else None
+    if not found:
+        return f"{brand} GPU {vendor}:{device}".strip()
+    name = re.search(r"\[(.+)\]", found.group(1))
+    return f"{brand} {name.group(1) if name else found.group(1)}".strip()
+
+
+def detect_gpus(sys: Path, share: Path) -> tuple[str, int]:
+    """Names of all graphics cards, and video memory in MB (0 = unknown)."""
+    names, vram, vendors = [], 0, set()
+    for card in sorted((sys / "class/drm").glob("card*")):
+        ids = [_read(card / "device" / part).lower().removeprefix("0x") for part in ("vendor", "device", "revision")]
+        if "-" in card.name or not all(re.fullmatch(r"[0-9a-f]{2,4}", part) for part in ids):
+            continue
+        vendors.add(ids[0])
+        names.append(gpu_name(*ids, share))
+        value = _read(card / "device/mem_info_vram_total")  # amdgpu only
+        vram = max(vram, int(value) // 2**20 if value.isdigit() else 0)
+    # Next to an NVIDIA card, the AMD number is the small share of the processor's built-in graphics.
+    return " + ".join(names), 0 if "10de" in vendors else vram
+
+
+def detect_hardware(
+    sys: Path = Path("/sys"), proc: Path = Path("/proc"), share: Path = Path("/usr/share")
+) -> dict:
+    dmi = sys / "class/dmi/id"
+    product, board = _read(dmi / "product_name"), _read(dmi / "board_name")
+    names = {product.lower(), board.lower()}
+    if "galileo" in names:
+        model, name, internal = "deck_oled", "Steam Deck OLED", 90
+    elif "jupiter" in names:
+        model, name, internal = "deck_lcd", "Steam Deck LCD", 60
+    elif "fremont" in names:
+        model, name, internal = "steam_machine", "Steam Machine", 0
+    else:
+        vendor = _read(dmi / "sys_vendor")
+        model, name, internal = "generic", f"{vendor} {product}".strip() or "SteamOS PC", 0
+
+    displays = []
+    for connector in sorted((sys / "class/drm").glob("card*-*")):
+        if _read(connector / "status") != "connected":
+            continue
+        is_internal = any(tag in connector.name for tag in ("eDP", "DSI", "LVDS"))
+        try:
+            refresh = edid_refresh((connector / "edid").read_bytes())
+        except OSError:
+            refresh = 0
+        displays.append(
+            {
+                "connector": connector.name.split("-", 1)[1],
+                "internal": is_internal,
+                "resolution": (_read(connector / "modes").splitlines() or [""])[0],
+                "refresh_hz": internal if is_internal and internal else refresh or 60,
+            }
+        )
+    external = [d for d in displays if not d["internal"]]
+    active = (external or displays or [{"resolution": "", "refresh_hz": internal or 60}])[0]
+    if internal and not external:
+        active = {**active, "resolution": "1280x800", "refresh_hz": internal}
+
+    gpu, vram = detect_gpus(sys, share)
+    memory = re.search(r"MemTotal:\s+(\d+)", _read(proc / "meminfo"))
+    cpu = re.search(r"model name\s*:\s*(.+)", _read(proc / "cpuinfo"))
+    return {
+        "model": model,
+        "name": name,
+        "cpu": cpu.group(1).strip() if cpu else "",
+        "gpu": gpu,
+        "ram_mb": int(memory.group(1)) // 1024 if memory else 0,
+        "vram_mb": vram,
+        "resolution": active["resolution"],
+        "refresh_hz": active["refresh_hz"],
+        "external_display": bool(external),
+        "displays": displays,
+    }
+
+
+# ---------------------------------------------------------------- config files
+
+_ALLOWED_SUFFIXES = {".ini", ".cfg", ".json"}
+# Files that belong to other tools. Never edited, never even offered to the AI.
+_PROTECTED_NAMES = re.compile(
+    r"^(optiscaler|nvngx|fakenvapi|helixsr|dlsstweaks|dlss-enabler|dxvk|vkd3d|vkbasalt|reshade|"
+    r"mangohud|mako|lsfg|steam_|localconfig|shortcuts|sharedconfig|libraryfolders|appmanifest|loginusers|"
+    r"package|package-lock|tsconfig)",
+    re.I,
+)
+_PROTECTED_PARTS = re.compile(
+    r"^(mako.*|lsfg.*|fgmod|vkbasalt|mangohud|reshade.*|optiscaler.*|easyanticheat.*|battleye|"
+    r"punkbuster|vulkan|implicit_layer\.d)$",
+    re.I,
+)
+_SKIP_DIRS = re.compile(
+    r"^(temp|tmp|cache|.*cache|crash.*|logs?|savegames?|saves?|screenshots|microsoft|packages|"
+    r"node_modules|_?commonredist|redist.*|directx|dotnet.*|mono|locales?|cef.*|telemetry|"
+    r"thirdparty|__pycache__|\.git)$",
+    re.I,
+)
+_NAME_HINT = re.compile(
+    r"(graphic|video|render|display|scalab|quality|setting|config|option|user|pref|system|engine|profile)", re.I
+)
+_GRAPHICS_WORDS = (
+    "shadow", "texture", "anisotrop", "vsync", "resolution", "antialias", "motionblur", "bloom",
+    "fog", "reflection", "framerate", "fps", "quality", "viewdistance", "foliage", "lod",
+    "ambientocclusion", "ssao", "fullscreen", "dlss", "fsr", "upscal", "raytrac", "shader",
+    "streaming", "particle", "postprocess", "depthoffield",
+)
+_UE_ENGINE = re.compile(r"/saved/config/[^/]+/engine\.ini$", re.I)
+_ANTICHEAT = re.compile(r"^(easyanticheat|eac_|eosac|battleye|beclient|beservice|start_protected_game|punkbuster)", re.I)
+
+
+def is_protected(path: Path) -> bool:
+    """True for anything outside the plain-text game configs this plugin may edit."""
+    return (
+        path.suffix.lower() not in _ALLOWED_SUFFIXES
+        or bool(_PROTECTED_NAMES.match(path.name))
+        or any(_PROTECTED_PARTS.match(part) for part in path.parts[:-1])
+    )
+
+
+@dataclass
+class ConfigFile:
+    label: str  # "prefix" or "install"
+    root: Path
+    relative: str
+    score: int = 0
+
+    @property
+    def id(self) -> str:
+        return f"{self.label}/{self.relative}"
+
+    @property
+    def path(self) -> Path:
+        return self.root / self.relative
+
+    @property
+    def ue_engine(self) -> bool:
+        """Unreal's per-user Engine.ini: the one file that accepts new console variables."""
+        return self.label == "prefix" and bool(_UE_ENGINE.search("/" + self.relative))
+
+
+@dataclass
+class Scan:
+    configs: list[ConfigFile] = field(default_factory=list)
+    exes: set[str] = field(default_factory=set)
+    optiscaler: list[Path] = field(default_factory=list)
+    anticheat: bool = False
+
+
+def config_roots(game: Game, root: Path) -> dict[str, Path]:
+    """Folders that may be edited. Proton prefixes live in the game's library or the main one."""
+    roots = {}
+    for library in (game.library, root):
+        user = library / "steamapps/compatdata" / game.appid / "pfx/drive_c/users/steamuser"
+        if user.is_dir():
+            roots["prefix"] = user
+            break
+    if game.install_dir.is_dir():
+        roots["install"] = game.install_dir
+    return roots
+
+
+def safe_target(root: Path, path: Path) -> bool:
+    """The file is a regular file and no symlink leads out of (or through) its root."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    return os.path.realpath(path) == os.path.join(os.path.realpath(root), os.path.relpath(path, root))
+
+
+def _score(path: Path, label: str) -> int:
+    try:
+        size = path.stat().st_size
+        if size > MAX_CONFIG_BYTES or (size == 0):
+            return 0
+        text = path.read_bytes().replace(b"\0", b"").decode("latin-1").lower()
+    except OSError:
+        return 0
+    compact = re.sub(r"[\s_\-.]", "", text)
+    hits = sum(word in compact for word in _GRAPHICS_WORDS)
+    unreal = label == "prefix" and bool(_UE_ENGINE.search(path.as_posix()))
+    if hits < 3 and not unreal:
+        return 0
+    return hits * 4 + (15 if _NAME_HINT.search(path.name) else 0) + (25 if label == "prefix" else 0) + 40 * unreal
+
+
+def scan_game(game: Game, root: Path) -> Scan:
+    """Walk the prefix and install folder once, collecting everything later steps need."""
+    result = Scan()
+    for label, base in config_roots(game, root).items():
+        budget = MAX_WALK_ENTRIES
+        for folder, dirs, files in os.walk(base, followlinks=False):
+            relative = os.path.relpath(folder, base)
+            depth = 0 if relative == "." else relative.count(os.sep) + 1
+            budget -= len(dirs) + len(files)
+            if label == "install" and any(_ANTICHEAT.match(name) for name in (*dirs, *files)):
+                result.anticheat = True
+            # Unreal keeps its shipped defaults in Engine/Config; users never edit those.
+            unreal_defaults = relative.lower().endswith("engine/config")
+            here = Path(folder)
+            for name in files:
+                lower = name.lower()
+                if label == "install" and lower.endswith(".exe"):
+                    result.exes.add(name)
+                if lower in ("optiscaler.ini", "optiscaler.dll", "optiscaler.asi"):
+                    result.optiscaler.append(here / name)
+                path = here / name
+                if unreal_defaults or is_protected(path.relative_to(base)) or not safe_target(base, path):
+                    continue
+                score = _score(path, label)
+                if score:
+                    result.configs.append(ConfigFile(label, base, str(path.relative_to(base)), score))
+            dirs[:] = [] if depth >= 10 or budget <= 0 else sorted(d for d in dirs if not _SKIP_DIRS.match(d))
+            if budget <= 0:
+                break
+    if result.anticheat:
+        # Multiplayer integrity checks may cover the install folder, so stay out of it.
+        result.configs = [config for config in result.configs if config.label == "prefix"]
+    result.configs.sort(key=lambda config: (-config.score, config.id))
+    del result.configs[MAX_CONFIGS:]
+    return result
+
+
+# ---------------------------------------------------------------- plugin stack
+
+
+def _decky_plugins(decky_home: Path) -> list[str]:
+    names = []
+    for manifest in decky_home.glob("plugins/*/plugin.json"):
+        try:
+            names.append(str(json.loads(manifest.read_text("utf-8")).get("name", "")))
+        except (OSError, ValueError, AttributeError):
+            continue
+    return names
+
+
+def _profile_matches(path: Path, game: Game, exes: set[str]) -> bool:
+    """Does a MAKO / LSFG-VK profile list this game? Matched as quoted TOML strings."""
+    quoted = {value.lower() for value in re.findall(r'"([^"\n]*)"', _read(path))}
+    return bool(quoted & {game.appid, *(exe.lower() for exe in exes)})
+
+
+def _optiscaler_framegen(files: list[Path]) -> str:
+    """The FGInput of an OptiScaler setup that generates frames, or an empty string."""
+    for path in files:
+        if path.name.lower() == "optiscaler.ini":
+            section = re.search(r"^\[FrameGen\](.*?)(?=^\[|\Z)", _read(path), re.S | re.M | re.I)
+            options = dict(re.findall(r"^\s*(\w+)\s*=\s*(\S+)", section.group(1), re.M)) if section else {}
+            options = {key.lower(): value.lower() for key, value in options.items()}
+            source = options.get("fginput", "auto")
+            if source not in ("auto", "nofg") and options.get("enabled") != "false":
+                return source
+    return ""
+
+
+def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Scan) -> list[dict]:
+    """Which upscalers / frame generators are present, and which are wired to this game."""
+    options = launch_options(root, game.appid)
+    plugins = _decky_plugins(decky_home)
+    stack = []
+
+    def add(ident, name, evidence, active, frame_gen, upscaler, fg_input=""):
+        evidence = [text for found, text in evidence if found]
+        if evidence:
+            stack.append(
+                {
+                    "id": ident, "name": name, "active": bool(active), "evidence": evidence,
+                    "frame_gen": frame_gen, "upscaler": upscaler, "fg_input": fg_input,
+                }
+            )
+
+    mako_config = home / ".config/mako-render/conf.toml"
+    mako_launch = bool(re.search(r"\bmako-(run|launch)\b|\bMAKO_\w+=", options))
+    mako_profile = _profile_matches(mako_config, game, scan.exes)
+    add(
+        "mako", "MAKO",
+        [
+            ((home / ".local/bin/mako-run").exists(), "~/.local/bin/mako-run"),
+            (mako_config.exists(), "~/.config/mako-render/conf.toml"),
+            (mako_launch, "launch options"),
+            (mako_profile, "MAKO profile for this game"),
+        ],
+        mako_launch or mako_profile, True, True,
+    )
+
+    source = _optiscaler_framegen(scan.optiscaler)
+    fgmod_launch = "fgmod" in options.lower()
+    add(
+        "optiscaler", "OptiScaler",
+        [
+            (scan.optiscaler, "OptiScaler files in game folder"),
+            ((home / "fgmod/fgmod").exists(), "~/fgmod/fgmod"),
+            (fgmod_launch, "launch options"),
+        ],
+        scan.optiscaler or fgmod_launch, bool(source), True, source,
+    )
+
+    lsfg_launch = bool(re.search(r"(^|[\s/~.])lsfg\b|\bLSFG\w*=", options))
+    lsfg_config = home / ".config/lsfg-vk/conf.toml"
+    lsfg_profile = _profile_matches(lsfg_config, game, scan.exes)
+    add(
+        "lsfg", "LSFG-VK",
+        [
+            ((home / "lsfg").exists(), "~/lsfg"),
+            ((home / ".lsfg").exists(), "~/.lsfg"),
+            (lsfg_config.exists(), "~/.config/lsfg-vk/conf.toml"),
+            (lsfg_launch, "launch options"),
+            (lsfg_profile, "LSFG-VK profile for this game"),
+        ],
+        lsfg_launch or lsfg_profile, True, False,
+    )
+
+    multi = any(re.search(r"multi\s*frame\s*gen", name, re.I) for name in plugins)
+    add("multiframegen", "MultiFrameGen", [(multi, "Decky plugin installed")],
+        multi and (mako_launch or lsfg_launch or bool(scan.optiscaler)), True, True)
+    return stack

@@ -1,0 +1,413 @@
+"""The zero-touch pipeline: watch, queue, scan, research, ask, validate, back up, write."""
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+from . import ai_client, detector, patcher, prompt, search
+from .store import GameStore, Settings
+
+WATCH_SECONDS = 30
+TICK_SECONDS = 5
+SETTLE_SECONDS = 4  # games and launchers may still be writing their config right after exit
+START_GRACE = 90
+RETRY_DELAYS = (300, 1800, 7200)
+
+# Automatic triggers never touch a game in one of these states again.
+FINISHED = {"optimized", "restored"}
+# Give up on a game after this many failed answers, so it cannot use up API credit forever.
+MAX_FAILURES = 5
+
+
+class Engine:
+    def __init__(
+        self,
+        *,
+        home: Path,
+        decky_home: Path,
+        settings_dir: Path,
+        emit: Callable[..., Awaitable[None]],
+        log,
+    ):
+        settings_dir.mkdir(parents=True, exist_ok=True)
+        self.home, self.decky_home, self.settings_dir = home, decky_home, settings_dir
+        self.settings = Settings(settings_dir)
+        self.store = GameStore(settings_dir)
+        self.backups = patcher.Backups(settings_dir / "backups")
+        self.steam = detector.steam_root(home)
+        self.hardware: dict = {}
+        self.installed: dict[str, detector.Game] = {}
+        self.busy = ""
+        self._emit, self._log = emit, log
+        self._queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+        self._queued: set[str] = set()
+        self._waiting: dict[str, dict] = {}  # games to optimize once they are closed
+        self._missing: dict[str, int] = {}
+        self._lock = asyncio.Lock()  # one writer at a time: optimize or restore
+        self._tasks: list[asyncio.Task] = []
+
+    # ------------------------------------------------------------ lifecycle
+
+    async def start(self) -> None:
+        imported = self.settings.import_keys_env()
+        if imported:
+            self._log.info("Imported from keys.env: %s", ", ".join(imported))
+        for record in self.store.games.values():
+            if record.get("status") in ("queued", "working"):  # interrupted by a restart
+                record["status"] = "error"
+                record["message"] = "Interrupted. It will be retried."
+                record["retry_at"] = patcher.now()
+        self.hardware = await asyncio.to_thread(detector.detect_hardware)
+        self._log.info("Hardware: %s, %s, %s Hz", self.hardware["name"], self.hardware["gpu"], self.hardware["refresh_hz"])
+        self._tasks = [
+            asyncio.create_task(self._forever(self.watch_installs, WATCH_SECONDS)),
+            asyncio.create_task(self._forever(self.tick, TICK_SECONDS)),
+            asyncio.create_task(self._forever(self._work_once, 0)),
+        ]
+
+    async def stop(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    async def _forever(self, step: Callable[[], Awaitable[None]], pause: float) -> None:
+        while True:
+            try:
+                await step()
+            except Exception as error:  # one bad game or file must not stop the plugin
+                self._log.error("%s failed: %s", step.__name__, self.settings.redact(repr(error)))
+                await asyncio.sleep(1)
+            await asyncio.sleep(pause)
+
+    async def _notify(self, record: dict, toast: str = "") -> None:
+        try:
+            await self._emit("autoopt_update", record, toast)
+        except Exception as error:
+            self._log.warning("Could not reach the UI: %r", error)
+
+    async def _set(self, appid: str, toast: str = "", **fields) -> dict:
+        record = self.store.update(appid, **fields)
+        await self._notify(record, toast)
+        return record
+
+    # ------------------------------------------------------------ triggers
+
+    def _wanted(self, appid: str, trigger: str) -> bool:
+        if trigger == "manual":
+            return True
+        record = self.store.games.get(appid, {})
+        if record.get("rolled_back") or record.get("failures", 0) >= MAX_FAILURES:
+            return False
+        return self.settings.auto_optimize and record.get("status") not in FINISHED
+
+    async def enqueue(self, appid: str, trigger: str) -> bool:
+        """trigger: "install", "close", "retry" or "manual"."""
+        if appid in self._queued or appid == self.busy or not self._wanted(appid, trigger):
+            return False
+        game = self.installed.get(appid)
+        if not game:
+            await self._refresh()
+            game = self.installed.get(appid)
+        if not game or appid in self._queued:
+            return False
+        self._queued.add(appid)
+        await self._set(appid, name=game.name, status="queued", message="", retry_at=0)
+        self._queue.put_nowait((appid, trigger))
+        return True
+
+    async def game_closed(self, appid: str) -> None:
+        self._waiting.pop(appid, None)
+        self.store.games.get(appid, {}).pop("attempts", None)
+        await self.enqueue(appid, "close")
+
+    def launch_finished(self, appid: str) -> None:
+        """Steam finished *starting* the game. Wait for the process, then for its exit."""
+        if appid not in self._queued and self._wanted(appid, "close"):
+            self._waiting.setdefault(appid, {"since": time.monotonic(), "seen": False, "trigger": "close"})
+
+    async def tick(self) -> None:
+        for appid, wait in list(self._waiting.items()):
+            if await asyncio.to_thread(detector.is_running, appid):
+                wait["seen"] = True
+            elif wait["seen"] or time.monotonic() - wait["since"] > START_GRACE:
+                self._waiting.pop(appid, None)
+                if wait["seen"] or wait["trigger"] != "close":
+                    await self.enqueue(appid, wait["trigger"])
+        for appid, record in list(self.store.games.items()):
+            if record.get("status") == "error" and 0 < record.get("retry_at", 0) <= patcher.now():
+                if not await self.enqueue(appid, "retry"):
+                    record["retry_at"] = 0
+
+    async def _refresh(self) -> None:
+        self.steam = detector.steam_root(self.home)
+        self.installed = await asyncio.to_thread(detector.installed_games, self.steam)
+
+    async def watch_installs(self) -> None:
+        await self._refresh()
+        ready = {appid for appid, game in self.installed.items() if game.installed}
+        if self.store.known is None:
+            self.store.known = ready
+            self.store.save()
+            return
+        new = ready - self.store.known
+        if new:
+            self.store.known |= new
+            self.store.save()
+            for appid in sorted(new):
+                await self.enqueue(appid, "install")
+        await self._forget_uninstalled()
+
+    async def _forget_uninstalled(self) -> None:
+        """A reinstalled game counts as new, but an ejected SD card is not an uninstall."""
+        mounted = {str(path) for path in await asyncio.to_thread(detector.libraries, self.steam)}
+        for appid, record in list(self.store.games.items()):
+            gone = appid not in self.installed and record.get("library") in mounted
+            self._missing[appid] = self._missing.get(appid, 0) + 1 if gone else 0
+            if self._missing[appid] >= 2 and record.get("status") != "uninstalled":
+                self.store.known.discard(appid)
+                record.update(status="uninstalled", message="", rolled_back=False, failures=0)
+                self.store.save()
+
+    async def keys_changed(self) -> None:
+        """Games that were only waiting for a working key can go now."""
+        if self.settings.ready():
+            for appid, record in list(self.store.games.items()):
+                if record.get("status") == "needs_key":
+                    await self.enqueue(appid, "retry")
+
+    # ------------------------------------------------------------ worker
+
+    async def _work_once(self) -> None:
+        appid, trigger = await self._queue.get()
+        self._queued.discard(appid)
+        self.busy = appid
+        try:
+            async with self._lock:
+                if self._wanted(appid, trigger):
+                    await self.optimize(appid, trigger)
+                elif not self.store.games.get(appid, {}).get("rolled_back"):  # switched off in the meantime
+                    await self._set(appid, status="skipped", message="Auto-Optimize is off")
+        finally:
+            self.busy = ""
+
+    async def optimize(self, appid: str, trigger: str) -> None:
+        game = self.installed.get(appid)
+        if not game:
+            await self._set(appid, status="error", message="Game is not installed", retry_at=0)
+            return
+        if trigger == "close":
+            await asyncio.sleep(SETTLE_SECONDS)
+        if await asyncio.to_thread(detector.is_running, appid):
+            await self._wait_for_close(appid, trigger)
+            return
+        try:
+            await self._optimize(game, trigger)
+        except ai_client.KeyProblem as error:
+            await self._set(appid, status="needs_key", message=str(error), retry_at=0)
+        except ai_client.Unavailable as error:
+            await self._fail(appid, str(error), retry=True)
+        except (ai_client.AIError, patcher.PlanError, patcher.PatchError) as error:
+            await self._fail(appid, str(error), retry=False)
+        except OSError as error:
+            await self._fail(appid, f"File error: {error.strerror or error}", retry=False)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self._log.error("Optimizing %s: %s", appid, self.settings.redact(repr(error)))
+            await self._fail(appid, "Unexpected error, see the plugin log", retry=False)
+
+    async def _wait_for_close(self, appid: str, trigger: str) -> None:
+        self._waiting[appid] = {"since": time.monotonic(), "seen": True, "trigger": trigger}
+        await self._set(appid, status="waiting", message="Waiting for the game to close")
+
+    async def _fail(self, appid: str, message: str, retry: bool) -> None:
+        record = self.store.games.get(appid, {})
+        attempts = record.get("attempts", 0) + 1
+        again = retry and attempts <= len(RETRY_DELAYS)
+        self._log.warning("Game %s not optimized: %s", appid, self.settings.redact(message))
+        await self._set(
+            appid,
+            status="error",
+            message=self.settings.redact(message),
+            attempts=attempts,
+            failures=record.get("failures", 0) + (not retry),
+            retry_at=patcher.now() + RETRY_DELAYS[attempts - 1] if again else 0,
+        )
+
+    async def _optimize(self, game: detector.Game, trigger: str) -> None:
+        appid = game.appid
+        await self._set(
+            appid, name=game.name, library=str(game.library), status="working", message="Scanning config files"
+        )
+        self.hardware = await asyncio.to_thread(detector.detect_hardware)
+        scan = await asyncio.to_thread(detector.scan_game, game, self.steam)
+        stack = await asyncio.to_thread(
+            detector.detect_stack, self.home, self.decky_home, self.steam, game, scan
+        )
+        await self._set(appid, stack=stack)
+        context = patcher.Context(
+            stack=stack,
+            refresh_hz=self.hardware["refresh_hz"],
+            pool_limit_mb=max(2048, int(self.hardware["vram_mb"] * 0.6)),
+            allow_new_keys=not scan.anticheat,
+        )
+
+        files: dict[str, tuple[detector.ConfigFile, bytes, str, str, bytes]] = {}
+        described = []
+        for config in scan.configs:
+            try:
+                data = await asyncio.to_thread(config.path.read_bytes)
+                text, encoding, bom = patcher.decode(data)
+                entries = patcher.read_entries(text, config.path.name)
+            except (OSError, patcher.PatchError) as error:
+                self._log.info("Skipping %s: %s", config.id, error)
+                continue
+            unreal = config.ue_engine and context.allow_new_keys
+            if entries or unreal:
+                files[config.id] = (config, data, text, encoding, bom)
+                described.append(prompt.describe_file(config.id, entries, unreal))
+        if not files:
+            await self._set(
+                appid,
+                status="no_config",
+                message="No graphics config yet. Play the game once; it runs when you close it.",
+            )
+            return
+        if not self.settings.ready():
+            await self._set(appid, status="needs_key", message="Add an AI API key to optimize this game")
+            return
+
+        # ---- research
+        settings = self.settings
+        native = settings.web_search and settings.provider == "gemini" and settings.search_provider == "auto"
+        results: list[search.Result] = []
+        if settings.web_search and not native:
+            await self._set(appid, message="Searching the web")
+            results, notes = await search.research(game.name, appid, settings.search_provider, settings.search_keys)
+            for note in notes:
+                self._log.info("Search: %s", settings.redact(note))
+
+        # ---- ask
+        await self._set(appid, message="Asking the AI")
+        request = prompt.build(game, self.hardware, context, described, results, native)
+        answer = await ai_client.complete(
+            settings, prompt.SYSTEM, request, schema=patcher.PLAN_SCHEMA, search=native
+        )
+        try:
+            plan = patcher.parse_plan(answer.text)
+        except patcher.PlanError as error:
+            self._log.info("Asking again, first answer was unusable: %s", error)
+            answer = await ai_client.complete(
+                settings,
+                prompt.SYSTEM,
+                f"{request}\n\nYour previous answer was rejected: {error}. Return only the JSON object.",
+                schema=patcher.PLAN_SCHEMA,
+                search=native,
+            )
+            plan = patcher.parse_plan(answer.text)
+        if native:
+            sources = answer.sources or (plan["sources"] if answer.searched else [])
+        else:
+            found = {result.domain for result in results}
+            sources = [s for s in dict.fromkeys(map(search.domain_of, plan["sources"])) if s in found]
+
+        # ---- validate and patch in memory
+        changes, applied, rejected = [], [], []
+        for edit in plan["edits"]:
+            if edit["file"] not in files:
+                rejected.append({**edit, "why": "unknown file"})
+        for config_id, (config, data, text, encoding, bom) in files.items():
+            edits = [edit for edit in plan["edits"] if edit["file"] == config_id]
+            patch = patcher.patch_text(text, config.path.name, edits, context, config.ue_engine)
+            rejected += patch.rejected
+            applied += [{"file": config_id, **item} for item in patch.applied]
+            if patch.text != text:
+                changes.append(patcher.Change(config, data, bom + patch.text.encode(encoding)))
+        for item in rejected:
+            self._log.info("Rejected %s [%s]: %s", item["key"][:80], item["file"][:200], item["why"])
+
+        # ---- write
+        if await asyncio.to_thread(detector.is_running, appid):
+            await self._wait_for_close(appid, trigger)
+            return
+        if trigger != "manual" and not self.settings.auto_optimize:
+            await self._set(appid, status="skipped", message="Auto-Optimize is off")
+            return
+        await asyncio.to_thread(patcher.commit, appid, changes, self.backups)
+        self._log.info("Optimized %s: %d changes in %d files", appid, len(applied), len(changes))
+        await self._set(
+            appid,
+            toast=f"Auto-Optimized {game.name} (Max Visuals + FPS)" if applied else f"{game.name} is already optimal",
+            status="optimized",
+            message="",
+            summary=plan["summary"],
+            sources=sources[:8],
+            sources_cited=bool(answer.sources) or not native,
+            changes=applied,
+            rejected=len(rejected),
+            buildid=game.buildid,
+            time=patcher.now(),
+            rolled_back=False,
+            failures=0,
+            attempts=0,
+            retry_at=0,
+        )
+
+    # ------------------------------------------------------------ restore
+
+    async def restore(self, appid: str) -> dict:
+        async with self._lock:
+            if await asyncio.to_thread(detector.is_running, appid):
+                return {"ok": False, "message": "Close the game first"}
+            if appid not in self.installed:
+                await self._refresh()
+            game = self.installed.get(appid)
+            if not game:
+                return {"ok": False, "message": "The game is not installed"}
+            if not self.backups.files(appid):
+                return {"ok": False, "message": "There is no backup for this game"}
+            roots = await asyncio.to_thread(detector.config_roots, game, self.steam)
+            restored, problems = await asyncio.to_thread(self.backups.restore, appid, roots)
+            for problem in problems:
+                self._log.warning("Restore %s: %s", appid, problem)
+            self._waiting.pop(appid, None)
+            self.store.games.setdefault(appid, {"appid": appid})["rolled_back"] = True  # only a manual run may undo this
+            if problems:
+                message = f"Restored {len(restored)} files, {len(problems)} failed. {problems[0]}"
+                await self._set(appid, status="error", message=message, retry_at=0)
+                return {"ok": False, "message": message}
+            await self._set(appid, status="restored", message="", changes=[], sources=[], summary="", retry_at=0)
+            return {"ok": True, "message": f"Restored {len(restored)} original files"}
+
+    # ------------------------------------------------------------ UI state
+
+    def state(self) -> dict:
+        games = []
+        for appid in self.installed.keys() | self.store.games.keys():
+            record = self.store.games.get(appid, {})
+            game = self.installed.get(appid)
+            if not game and record.get("status") == "uninstalled":
+                continue
+            games.append(
+                {
+                    **record,
+                    "appid": appid,
+                    "name": game.name if game else record.get("name", appid),
+                    "status": record.get("status", "new"),
+                    "has_backup": bool(self.backups.files(appid)) if record else False,
+                    "updated": bool(game and record.get("buildid") and record["buildid"] != game.buildid),
+                }
+            )
+        games.sort(key=lambda item: re.sub(r"^the ", "", item["name"].lower()))
+        return {
+            "settings": self.settings.public(),
+            "default_models": ai_client.current_models(),
+            "hardware": self.hardware,
+            "games": games,
+            "last": self.store.last,
+            "busy": self.busy,
+            "settings_dir": str(self.settings_dir),
+        }

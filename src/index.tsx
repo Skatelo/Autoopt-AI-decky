@@ -1,0 +1,446 @@
+import { addEventListener, definePlugin, removeEventListener, toaster } from "@decky/api";
+import {
+  ButtonItem,
+  DropdownItem,
+  Field,
+  PanelSection,
+  PanelSectionRow,
+  Router,
+  Spinner,
+  TextField,
+  ToggleField,
+  staticClasses,
+} from "@decky/ui";
+import { useCallback, useEffect, useState } from "react";
+import { FaMagic } from "react-icons/fa";
+
+import {
+  GameRecord,
+  KeyForm,
+  PluginState,
+  Provider,
+  Result,
+  SearchProvider,
+  Status,
+  UPDATE_EVENT,
+  forgetKey,
+  getState,
+  reoptimize,
+  restore,
+  saveKeys,
+  setToggle,
+  testConnection,
+} from "./api";
+import { watchGames } from "./lifecycle";
+
+const PROVIDERS: { data: Provider; label: string }[] = [
+  { data: "gemini", label: "Gemini" },
+  { data: "openai", label: "OpenAI" },
+  { data: "claude", label: "Claude" },
+  { data: "deepseek", label: "DeepSeek" },
+  { data: "openrouter", label: "OpenRouter / Custom" },
+];
+
+const SEARCH_PROVIDERS: { data: SearchProvider; label: string }[] = [
+  { data: "auto", label: "Auto / Native" },
+  { data: "tavily", label: "Tavily" },
+  { data: "brave", label: "Brave Search" },
+  { data: "duckduckgo", label: "DuckDuckGo Free" },
+];
+
+const STATUS: Record<Status, { text: string; color: string }> = {
+  new: { text: "Runs after you close the game", color: "#8b929a" },
+  queued: { text: "Queued", color: "#66c0f4" },
+  working: { text: "Optimizing…", color: "#66c0f4" },
+  waiting: { text: "Waiting for the game to close", color: "#66c0f4" },
+  optimized: { text: "Optimized", color: "#59bf40" },
+  restored: { text: "Original files restored", color: "#8b929a" },
+  no_config: { text: "No graphics config found yet", color: "#e5b143" },
+  needs_key: { text: "API key needed", color: "#e5b143" },
+  skipped: { text: "Not optimized", color: "#8b929a" },
+  error: { text: "Not optimized", color: "#e35e5e" },
+  uninstalled: { text: "Not installed", color: "#8b929a" },
+};
+
+const isActive = (status?: Status) => status === "queued" || status === "working" || status === "waiting";
+
+function runningAppId(): string {
+  try {
+    return String(Router.MainRunningApp?.appid ?? "");
+  } catch {
+    return "";
+  }
+}
+
+function Badge({ text, active }: { text: string; active: boolean }) {
+  return (
+    <span
+      style={{
+        display: "inline-block",
+        margin: "2px 4px 2px 0",
+        padding: "2px 8px",
+        borderRadius: 4,
+        fontSize: 11,
+        background: active ? "#1a9fff" : "#3d4450",
+        color: "#fff",
+      }}
+    >
+      {text}
+      {active ? "" : " (installed)"}
+    </span>
+  );
+}
+
+function GameCard({ game }: { game: GameRecord }) {
+  const status = STATUS[game.status];
+  const changes = game.changes ?? [];
+  const small = { fontSize: 12, opacity: 0.8 };
+  return (
+    <Field focusable highlightOnFocus childrenLayout="below" bottomSeparator="none" label={game.name}>
+      <div style={{ width: "100%", textAlign: "left", overflowWrap: "anywhere", lineHeight: 1.45 }}>
+        <div style={small}>AppID {game.appid}</div>
+        <div style={{ color: status.color, fontWeight: 600 }}>
+          {status.text}
+          {game.status === "optimized" && ` · ${changes.length} ${changes.length === 1 ? "change" : "changes"}`}
+        </div>
+        {game.message && <div style={small}>{game.message}</div>}
+        {game.updated && <div style={small}>The game was updated since. Re-optimize if it reset its settings.</div>}
+        {!!game.stack?.length && (
+          <div style={{ marginTop: 4 }}>
+            {game.stack.map((item) => (
+              <Badge key={item.id} text={item.name} active={item.active} />
+            ))}
+          </div>
+        )}
+        {game.summary && <div style={{ ...small, marginTop: 4 }}>{game.summary}</div>}
+        {!!game.sources?.length && <div style={{ ...small, marginTop: 4 }}>Sources: {game.sources.join(", ")}</div>}
+      </div>
+    </Field>
+  );
+}
+
+function ChangeList({ game }: { game: GameRecord }) {
+  const [open, setOpen] = useState(false);
+  const changes = game.changes ?? [];
+  if (!changes.length) return null;
+  return (
+    <>
+      <PanelSectionRow>
+        <ButtonItem layout="below" onClick={() => setOpen(!open)}>
+          {open ? "Hide Changes" : "Show Changes"}
+        </ButtonItem>
+      </PanelSectionRow>
+      {open &&
+        changes.map((change) => (
+          <PanelSectionRow key={`${change.file}|${change.section}|${change.key}`}>
+            <Field focusable highlightOnFocus childrenLayout="below" label={change.key} description={change.reason}>
+              <div style={{ width: "100%", textAlign: "left", fontSize: 12, overflowWrap: "anywhere" }}>
+                {change.old ?? "not set"} → {change.new}
+              </div>
+            </Field>
+          </PanelSectionRow>
+        ))}
+    </>
+  );
+}
+
+function formFor(state: PluginState, provider: Provider): KeyForm {
+  return {
+    provider,
+    model: state.settings.models[provider] ?? "",
+    api_key: "",
+    base_url: state.settings.base_url,
+    search_provider: state.settings.search_provider,
+    search_key: "",
+  };
+}
+
+function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Promise<void> }) {
+  const { settings } = state;
+  const [form, setForm] = useState(() => formFor(state, settings.provider));
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<Result>();
+  const edit = (values: Partial<KeyForm>) => setForm((current) => ({ ...current, ...values }));
+
+  const run = async (action: () => Promise<Result>) => {
+    setBusy(true);
+    setResult(undefined);
+    try {
+      setResult(await action());
+      await refresh();
+    } catch (error) {
+      setResult({ ok: false, message: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = async () => {
+    const saved = await saveKeys(form);
+    if (saved.ok) edit({ api_key: "", search_key: "" });
+    return saved;
+  };
+  // Testing always covers what is on screen, so unsaved input is saved first.
+  const test = async () => {
+    const saved = await save();
+    return saved.ok ? testConnection() : saved;
+  };
+
+  const keyHint = settings.key_hints[form.provider];
+  const searchHint = settings.search_key_hints[form.search_provider];
+  const searchNeedsKey = form.search_provider === "tavily" || form.search_provider === "brave";
+  return (
+    <PanelSection title="API Keys & Provider">
+      <PanelSectionRow>
+        <DropdownItem
+          label="AI Provider"
+          layout="below"
+          rgOptions={PROVIDERS}
+          selectedOption={form.provider}
+          onChange={(option) =>
+            setForm((current) => ({
+              ...formFor(state, option.data),
+              search_provider: current.search_provider,
+              search_key: current.search_key,
+            }))
+          }
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <TextField
+          label="AI API Key"
+          bIsPassword
+          value={form.api_key}
+          description={keyHint ? `Saved: ${keyHint}. Leave empty to keep it.` : "No key saved"}
+          onChange={(event) => edit({ api_key: event.target.value })}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <TextField
+          label="Model Name"
+          value={form.model}
+          description={`Empty = always the newest (now ${state.default_models[form.provider]})`}
+          onChange={(event) => edit({ model: event.target.value })}
+        />
+      </PanelSectionRow>
+      {form.provider === "openrouter" && (
+        <PanelSectionRow>
+          <TextField
+            label="Endpoint"
+            value={form.base_url}
+            description="OpenRouter, or any OpenAI-compatible URL ending in /v1"
+            onChange={(event) => edit({ base_url: event.target.value })}
+          />
+        </PanelSectionRow>
+      )}
+      <PanelSectionRow>
+        <DropdownItem
+          label="Search Provider"
+          layout="below"
+          rgOptions={SEARCH_PROVIDERS}
+          selectedOption={form.search_provider}
+          onChange={(option) => edit({ search_provider: option.data, search_key: "" })}
+        />
+      </PanelSectionRow>
+      {searchNeedsKey && (
+        <PanelSectionRow>
+          <TextField
+            label="Search API Key"
+            bIsPassword
+            value={form.search_key}
+            description={searchHint ? `Saved: ${searchHint}. Leave empty to keep it.` : "No key: DuckDuckGo is used"}
+            onChange={(event) => edit({ search_key: event.target.value })}
+          />
+        </PanelSectionRow>
+      )}
+      <PanelSectionRow>
+        <ButtonItem layout="below" disabled={busy} onClick={() => run(save)}>
+          Save Keys
+        </ButtonItem>
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ButtonItem layout="below" disabled={busy} onClick={() => run(test)}>
+          {busy ? "Working…" : "Test Connection"}
+        </ButtonItem>
+      </PanelSectionRow>
+      {result && (
+        <PanelSectionRow>
+          <Field focusable bottomSeparator="none">
+            <div style={{ color: result.ok ? "#59bf40" : "#e35e5e", overflowWrap: "anywhere" }}>{result.message}</div>
+          </Field>
+        </PanelSectionRow>
+      )}
+      {keyHint && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => run(() => forgetKey("ai", form.provider))}>
+            Remove AI Key
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      {searchNeedsKey && searchHint && (
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            onClick={() => run(() => forgetKey("search", form.search_provider))}
+          >
+            Remove Search Key
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      <PanelSectionRow>
+        <Field
+          focusable
+          bottomSeparator="none"
+          description={`Typing is slow? Put a keys.env file in ${state.settings_dir} and restart the plugin.`}
+        />
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
+function Content() {
+  const [state, setState] = useState<PluginState>();
+  const [failed, setFailed] = useState("");
+  const [picked, setPicked] = useState(runningAppId);
+  const [notice, setNotice] = useState<Result>();
+
+  const refresh = useCallback(async () => {
+    try {
+      setState(await getState());
+      setFailed("");
+    } catch (error) {
+      setFailed(String(error));
+    }
+  }, []);
+  useEffect(() => {
+    refresh();
+    const listener = addEventListener(UPDATE_EVENT, refresh);
+    return () => removeEventListener(UPDATE_EVENT, listener);
+  }, [refresh]);
+
+  if (!state) {
+    return (
+      <PanelSection>
+        <PanelSectionRow>
+          {failed ? <Field focusable label="The plugin backend is not responding" description={failed} /> : <Spinner />}
+        </PanelSectionRow>
+      </PanelSection>
+    );
+  }
+
+  const { settings, games, hardware } = state;
+  const game = games.find((g) => g.appid === picked) ?? games.find((g) => g.appid === state.last) ?? games[0];
+  const toggle = async (name: "auto_optimize" | "web_search", value: boolean) => {
+    try {
+      setState(await setToggle(name, value));
+    } catch (error) {
+      setFailed(String(error));
+    }
+  };
+  const act = async (action: Promise<Result>) => {
+    try {
+      const result = await action;
+      setNotice(result);
+    } catch (error) {
+      setNotice({ ok: false, message: String(error) });
+    }
+    await refresh();
+  };
+
+  return (
+    <>
+      <PanelSection>
+        <PanelSectionRow>
+          <ToggleField
+            label="Auto-Optimize Games"
+            description={
+              settings.ready
+                ? [hardware.name, hardware.model === "generic" && hardware.gpu, hardware.refresh_hz && `${hardware.refresh_hz} Hz`].filter(Boolean).join(" · ")
+                : "Add an API key below to start"
+            }
+            checked={settings.auto_optimize}
+            onChange={(value) => toggle("auto_optimize", value)}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Use Live Web Search"
+            checked={settings.web_search}
+            onChange={(value) => toggle("web_search", value)}
+          />
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Game">
+        {game ? (
+          <>
+            <PanelSectionRow>
+              <DropdownItem
+                layout="below"
+                menuLabel="Select a game"
+                rgOptions={games.map((g) => ({ data: g.appid, label: g.name }))}
+                selectedOption={game.appid}
+                onChange={(option) => {
+                  setPicked(option.data);
+                  setNotice(undefined);
+                }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <GameCard game={game} />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={isActive(game.status) || !settings.ready}
+                onClick={() => act(reoptimize(game.appid))}
+              >
+                {game.status === "optimized" ? "Re-Optimize Now" : "Optimize Now"}
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={!game.has_backup || game.status === "working"}
+                onClick={() => act(restore(game.appid))}
+              >
+                Restore Original Backup
+              </ButtonItem>
+            </PanelSectionRow>
+            {notice && (
+              <PanelSectionRow>
+                <Field focusable bottomSeparator="none">
+                  <div style={{ color: notice.ok ? "#59bf40" : "#e35e5e" }}>{notice.message}</div>
+                </Field>
+              </PanelSectionRow>
+            )}
+            <ChangeList key={game.appid} game={game} />
+          </>
+        ) : (
+          <PanelSectionRow>
+            <Field focusable label="No Steam games found yet" />
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+
+      <KeySettings state={state} refresh={refresh} />
+    </>
+  );
+}
+
+export default definePlugin(() => {
+  const stopWatching = watchGames();
+  const listener = addEventListener<[record: GameRecord, toast: string]>(UPDATE_EVENT, (_record, toast) => {
+    if (toast) toaster.toast({ title: "AutoOpt AI", body: toast });
+  });
+  return {
+    name: "AutoOpt AI",
+    titleView: <div className={staticClasses.Title}>AutoOpt AI</div>,
+    content: <Content />,
+    icon: <FaMagic />,
+    onDismount() {
+      stopWatching();
+      removeEventListener(UPDATE_EVENT, listener);
+    },
+  };
+});

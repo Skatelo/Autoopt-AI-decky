@@ -1,0 +1,16 @@
+{
+  "name": "AutoOpt AI",
+  "author": "Skatelo",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": [
+      "ai",
+      "graphics",
+      "performance",
+      "optimization"
+    ],
+    "description": "Automatically tunes each game's graphics config for the best visuals and performance on your SteamOS device, using your own AI API key.",
+    "image": "https://opengraph.githubassets.com/1/Skatelo/Autoopt-AI-decky"
+  }
+}
