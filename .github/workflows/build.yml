@@ -3,7 +3,6 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
 
 permissions:
@@ -31,11 +30,15 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm run build
       - run: pnpm run package
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish release if this version is new
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          test -f "out/autoopt-ai-$TAG.zip" # the tag must match package.json
-          gh release create "$TAG" "out/autoopt-ai-$TAG.zip" --title "AutoOpt AI $TAG" --generate-notes
+          TAG="v$(node -p "require('./package.json').version")"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already published"
+            exit 0
+          fi
+          cp "out/autoopt-ai-$TAG.zip" out/autoopt-ai.zip # fixed name for the permanent download link
+          gh release create "$TAG" out/autoopt-ai.zip --target "$GITHUB_SHA" --title "AutoOpt AI $TAG" --generate-notes

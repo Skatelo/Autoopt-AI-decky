@@ -12,7 +12,7 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 
 ## Install
 
-1. Download `autoopt-ai-v*.zip` from the [release folder](release/) or the [latest release](https://github.com/Skatelo/Autoopt-AI-decky/releases/latest). Do not unpack it.
+1. Download [autoopt-ai.zip](https://github.com/Skatelo/Autoopt-AI-decky/releases/latest/download/autoopt-ai.zip). This link always gives the newest version. Do not unpack it.
 2. In Decky, turn on **Settings > General > Developer mode**.
 3. Choose **Developer > Install Plugin from ZIP** and pick the file.
 
@@ -92,7 +92,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 pnpm run typecheck
 ```
 
-To publish a release, raise `version` in `package.json` and push a matching tag such as `v1.1.1`. GitHub Actions tests, builds and attaches the ZIP.
+To publish a release, raise `version` in `package.json` and push to `main`. GitHub Actions tests and builds it, then creates the tag and the release with the ZIP. If a test fails, nothing is published.
 
 | File | Purpose |
 | --- | --- |
