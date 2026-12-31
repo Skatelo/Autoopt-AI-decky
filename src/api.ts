@@ -57,6 +57,12 @@ export interface GameRecord {
   changes?: Change[];
   /** Settings to choose in the game's own menu, for games that cannot be edited. */
   advice?: Pick<Change, "key" | "new" | "reason">[];
+  /** Graphics driver options the AI chose for this game. */
+  driver?: { env: string; name: string; reason: string }[];
+  /** What became of them in Steam: `asked` by the AI, `added` to the launch options. */
+  driver_set?: { asked?: string[]; added?: string[] };
+  /** Result of the graphics clock test. */
+  clock?: { mode: "high" | "auto"; text: string } | null;
   /** The last time the AI used the game's own menu. */
   menu?: { running?: boolean; message?: string; changes?: Pick<Change, "key" | "old" | "new">[]; left?: string[] };
   fps?: FpsReport | null;
@@ -73,6 +79,7 @@ export interface PluginState {
   settings: {
     auto_optimize: boolean;
     web_search: boolean;
+    driver: boolean;
     provider: Provider;
     search_provider: SearchProvider;
     models: Partial<Record<Provider, string>>;
@@ -119,7 +126,7 @@ export type PhoneState = "opening" | "waiting" | "testing" | "failed" | "done" |
 export const PHONE_EVENT = "autoopt_phone";
 
 export const getState = callable<[], PluginState>("get_state");
-export const setToggle = callable<[name: "auto_optimize" | "web_search", value: boolean], PluginState>("set_toggle");
+export const setToggle = callable<[name: "auto_optimize" | "web_search" | "driver", value: boolean], PluginState>("set_toggle");
 export const saveKeys = callable<[form: KeyForm], Result>("save_keys");
 export const forgetKey = callable<[kind: "ai" | "search", provider: string], Result>("forget_key");
 export const testConnection = callable<[], Result>("test_connection");
@@ -129,6 +136,9 @@ export const gameClosed = callable<[appid: string], void>("game_closed");
 export const launchFinished = callable<[appid: string], void>("launch_finished");
 export const reoptimize = callable<[appid: string], Result>("reoptimize");
 export const optimizeGames = callable<[appids: string[]], Result>("optimize_games");
+export const driverJobs = callable<[], string[]>("driver_jobs");
+export const driverOptions = callable<[appid: string, current: string], string>("driver_options");
+export const driverWritten = callable<[appid: string, current: string], void>("driver_written");
 export const menuStart = callable<[appid: string], Result>("menu_start");
 export const menuStop = callable<[], void>("menu_stop");
 export const restore = callable<[appid: string], Result>("restore");

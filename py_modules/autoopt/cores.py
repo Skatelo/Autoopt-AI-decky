@@ -89,10 +89,9 @@ def cpu(sys: Path) -> list[dict]:
             cores.add((package, core))
     count = len(cores) if cores else len(present)
     smt_control = _read(cpu_root / "smt/control").lower()
-    smt_active = _read(cpu_root / "smt/active")
     findings = []
 
-    if len(online) < len(present) and len(online) > 0:
+    if 0 < len(online) < len(present) and smt_control != "off":  # with SMT off, its threads are the offline ones
         findings.append(
             _finding(
                 "blocked",
@@ -101,13 +100,14 @@ def cpu(sys: Path) -> list[dict]:
                 "turning one on by hand needs root (echo 1 > /sys/devices/system/cpu/cpuN/online).",
             )
         )
-    if smt_control in {"off", "0"} or (smt_control == "on" and smt_active == "0"):
+    if smt_control == "off":
         findings.append(
             _finding(
                 "blocked",
-                f"CPU: multithreading (SMT) is off, hiding {count} threads",
-                f"The {count} cores are all on but run one thread each. Turn SMT on in the PC's "
-                "BIOS/UEFI setup; it cannot be switched on from inside SteamOS.",
+                f"CPU: multithreading (SMT) is off, hiding {len(present) - len(online)} threads",
+                "The system switched it off, not the BIOS. To switch it on, run this in Desktop Mode (needs your "
+                "password): echo on | sudo tee /sys/devices/system/cpu/smt/control. Some games run faster with SMT "
+                "off, so compare the FPS.",
             )
         )
     elif smt_control in {"forceoff", "notsupported", "notimplemented"}:
@@ -115,7 +115,10 @@ def cpu(sys: Path) -> list[dict]:
             _finding(
                 "none",
                 f"CPU: {count} cores, multithreading not available",
-                "Every core this processor has is on; SMT is switched off by the hardware.",
+                "It was switched off with a boot option (nosmt=force), and only changing that brings it back."
+                if smt_control == "forceoff"
+                else "Every core is on. Either this processor has no multithreading, or it is off in the BIOS/UEFI "
+                "setup: look there for SMT or Hyper-Threading.",
             )
         )
     elif not findings:

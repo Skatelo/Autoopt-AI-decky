@@ -78,11 +78,33 @@ Switch on **Show FPS on Screen** at the top of the panel. It turns on the FPS co
 - Steam remembers the setting. It is the same one as in the **Performance** tab of the Quick Access Menu, where levels 2 to 4 add graphics card, processor and power. A level you chose there is kept until you switch the counter off.
 - It needs Game Mode. AutoOpt's own measuring works with or without the counter, and the AI does not see it in its pictures of the game.
 
+## Graphics driver
+
+With **Tune Graphics Driver** on, AutoOpt also changes how the graphics driver treats each game. The driver itself is part of SteamOS and is updated with it; this plugin does not replace it.
+
+**Options for one game.** The AI may choose from this list, and only if one fits the game. Most games need none.
+
+| Option | Graphics card | What it does |
+| --- | --- | --- |
+| Keep compiled shaders (`__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`) | NVIDIA | Stops the driver from deleting compiled shaders, so games with many shaders stutter less. Costs disk space. |
+| Threaded OpenGL (`__GL_THREADED_OPTIMIZATIONS=1`) | NVIDIA | Uses one more processor thread for OpenGL games. |
+| NGG culling (`RADV_PERFTEST=nggc`) | AMD RDNA 3 and newer | Skips hidden triangles earlier. Only if a source reports a gain for the game. |
+
+They go into the game's launch options in Steam and work from the next start. Your own launch options stay as they are and win if they set the same thing. Launch options that are a small script are not touched, and neither are non-Steam games. **Restore Original Backup** or switching the feature off takes them out again.
+
+**Graphics clock, tested in your game (AMD, SteamOS).** If an optimized game stays below the FPS goal, AutoOpt switches between the automatic and the high graphics clock in 40-second blocks for about 11 minutes while you play, through SteamOS's own service. The high clock is kept only if it is at least 5% faster on average, wins nearly every comparison and does not stutter more. It is on only while that game runs, and it uses more battery. On a handheld the processor and graphics share one power budget, so it can also be slower; then it stays automatic. A clock you set yourself in the Performance tab is left alone.
+
+Popular tips that are left out because they do nothing here: `mesa_glthread=true` (already the default for AMD) and `MESA_SHADER_CACHE_MAX_SIZE` (ignored with the single-file shader cache).
+
+Tested with a simulated Steam client and a simulated `steamosctl`, not yet on a physical device.
+
+Sources: [Mesa's environment variables](https://docs.mesa3d.org/envvars.html), [NVIDIA's OpenGL settings](https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/openglenvvariables.html), [the NVIDIA shader cache problem in Steam](https://github.com/ValveSoftware/steam-for-linux/issues/11392).
+
 ## Hidden cores
 
 The **Hidden Cores** section checks whether anything on this PC is switched off and could be turned on: disabled CPU threads, multithreading, disabled graphics cores, and a graphics card running with fewer PCIe lanes than its slot offers.
 
-- **CPU:** reports threads that are offline or multithreading (SMT) that is switched off, with where to turn it on (usually the BIOS). Cores that modern CPUs leave out are burnt off at the factory, and no software can switch them on.
+- **CPU:** reports threads that are offline or multithreading (SMT) that is switched off, with where to turn it on: a command if the system switched it off, otherwise the BIOS. Cores that modern CPUs leave out are burnt off at the factory, and no software can switch them on.
 - **NVIDIA graphics:** names the card's family and whether its disabled cores can be reached.
   - RTX 20 and GTX 16: the free, open-source [nv-uefi-unlocker](https://github.com/physicsdolphin/nv-uefi-unlocker) can switch on whole TPCs and GPCs. Reported: RTX 2060 (TU104 build) 30 to 44 SMs, GTX 1650 (TU106 build) 14 to 36 SMs.
   - RTX 40: it can switch on healthy left-off SM blocks on some cards (RTX 4080 76 to 80 SMs, RTX 4050 laptop 20 to 24 SMs). Measured gains are usually 0 to 3%.
@@ -161,7 +183,8 @@ These are each provider's everyday models, not the most expensive ones. If the l
 
 These are enforced in code, whatever the AI answers:
 
-- Never edits Steam files, launch options, `OptiScaler.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored.
+- In launch options, only adds or removes the driver options listed above.
+- Never edits Steam files, `OptiScaler.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored.
 - Never writes while the game or its Wine process is running. If one file fails, all files of that game are rolled back.
 - Never touches the install folder of a game with anti-cheat.
 - Never changes resolution, window mode, language, controls, audio or account settings.
@@ -209,6 +232,8 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `py_modules/autoopt/detector.py` | Steam libraries, hardware, config files, plugin stack |
 | `py_modules/autoopt/shortcuts.py` | Non-Steam games: Heroic, Lutris and plain `.exe` |
 | `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
+| `py_modules/autoopt/drivers.py` | Driver options and the graphics clock test |
+| `src/drivers.ts` | Writes the driver options into Steam's launch options |
 | `py_modules/autoopt/screen.py` | Pictures of the game and input, through gamescope and X11 |
 | `py_modules/autoopt/menu.py` | The AI in a game's menu, and its rules |
 | `src/overlay.ts` | Switches the FPS counter of SteamOS on and off |

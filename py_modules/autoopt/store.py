@@ -108,6 +108,7 @@ class Settings:
 
         self.auto_optimize = saved.get("auto_optimize") is not False
         self.web_search = saved.get("web_search") is not False
+        self.driver = saved.get("driver") is not False
         self.provider = pick("provider", PROVIDERS, "gemini")
         self.search_provider = pick("search_provider", SEARCH_PROVIDERS, "auto")
         self.models = strings("models")
@@ -123,7 +124,7 @@ class Settings:
 
     def save(self) -> None:
         fields = (
-            "auto_optimize", "web_search", "provider", "search_provider", "models",
+            "auto_optimize", "web_search", "driver", "provider", "search_provider", "models",
             "api_keys", "search_keys", "base_url", "keys_env_hash",
         )
         data = {name: getattr(self, name) for name in fields}
@@ -156,6 +157,7 @@ class Settings:
         return {
             "auto_optimize": self.auto_optimize,
             "web_search": self.web_search,
+            "driver": self.driver,
             "provider": self.provider,
             "search_provider": self.search_provider,
             "models": dict(self.models),

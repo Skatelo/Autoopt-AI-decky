@@ -7,7 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import ai_client, cores, detector, fps, menu, patcher, prompt, screen, search, shortcuts
+from . import ai_client, cores, detector, drivers, fps, menu, patcher, prompt, screen, search, shortcuts
 from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
@@ -69,6 +69,10 @@ class Engine:
         self._meters: dict[str, tuple[asyncio.Task, fps.Meter, str]] = {}  # running games being measured
         self._fps_problem = ""
         self._menu: tuple[str, asyncio.Task] | None = None  # the game whose menu the AI is using
+        self.clock = drivers.Clock()
+        self._clocked = ""  # the running game whose clock was looked at
+        self._trial: drivers.Trial | None = None
+        self._held = settings_dir / "clock_held"  # exists while the clock is raised, so that a crash cannot leave it so
 
     # ------------------------------------------------------------ lifecycle
 
@@ -83,6 +87,7 @@ class Engine:
                 record["retry_at"] = patcher.now()
             if record.get("menu", {}).get("running"):
                 record["menu"].update(running=False, message="Interrupted")
+        await self.release_clock()
         self.hardware = await asyncio.to_thread(detector.detect_hardware)
         self._log.info("Hardware: %s, %s, %s Hz", self.hardware["name"], self.hardware["gpu"], self.hardware["refresh_hz"])
         self._tasks = [
@@ -99,6 +104,7 @@ class Engine:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         for appid in list(self._meters):
             await self._stop_measuring(appid)
+        await self.release_clock()
 
     async def _forever(self, step: Callable[[], Awaitable[None]], pause: float) -> None:
         while True:
@@ -222,7 +228,7 @@ class Engine:
             if self._missing[appid] >= 2 and record.get("status") != "uninstalled":
                 self.store.known.discard(appid)
                 record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], menu={}, ran=False,
-                              picked=False, tunes=0, test="", predicted=False)
+                              picked=False, tunes=0, test="", predicted=False, driver=[], clock=None)
                 self.store.save()
 
     async def keys_changed(self) -> None:
@@ -424,7 +430,7 @@ class Engine:
             applied = _merge(record.get("changes") or [], applied)
         else:
             toast = f"Auto-Optimized {game.name} (Max Visuals + FPS)" if applied else f"{game.name} is already optimal"
-            record["test"], record["capped"] = "", False
+            record["test"], record["capped"], record["clock"] = "", False, None
         await self._set(
             appid,
             toast=toast,
@@ -437,6 +443,7 @@ class Engine:
             sources=sources,
             sources_cited=cited,
             changes=applied,
+            driver=self._driver(record, plan, trigger),
             tuned=bool(applied) or self._tuned(record),
             rejected=len(rejected),
             buildid=game.buildid,
@@ -525,6 +532,7 @@ class Engine:
             return
         await self._set(
             appid, toast=f"{game.name}: recommended settings are ready", status="advice", message=message, advice=advice,
+            driver=self._driver(record, plan, trigger),
             predicted=_predicted(plan, sources), changes=[], summary=plan["summary"], sources=sources, sources_cited=cited, **common,
         )
 
@@ -535,6 +543,8 @@ class Engine:
         if scan.engine or scan.features:
             files = f"engine: {scan.engine or 'unknown'}, built-in upscalers: {', '.join(sorted(scan.features)) or 'none found'}"
             notes.append(f"FOUND IN THE GAME'S FILES: {files}")
+        if options := self._options(appid):
+            notes.append(prompt.driver_options(options))
         meter = self._meter(record)
         if meter.seconds >= fps.MIN_SECONDS and not self._generated(record):
             notes.append(prompt.play_test(meter, fps.judge(meter, wanted, top), record))
@@ -677,6 +687,8 @@ class Engine:
         load = await asyncio.to_thread(detector.gpu_busy) if self._meters else None
         for _, meter, _ in self._meters.values():
             meter.add_load(load)
+        if len(self._meters) == 1:
+            await self._tune_clock(next(iter(self._meters)))
         in_menu = {self._menu[0]} if self._menu else set()
         for appid in (running & self.installed.keys()) - self._meters.keys() - in_menu:
             record = self.store.games.get(appid, {})
@@ -684,7 +696,7 @@ class Engine:
             if phase == "after" and self._capped(record):
                 record["fps"].pop("after")  # says nothing about the settings, so the limit may be gone now: measure again
             done = fps.Meter(record.get("fps", {}).get(phase)).seconds
-            meter = fps.Meter()
+            meter = drivers.SplitMeter()
             task = asyncio.create_task(fps.measure(appid, meter, fps.MAX_SECONDS - done))
             self._meters[appid] = task, meter, phase
 
@@ -693,6 +705,9 @@ class Engine:
             return
         task, meter, phase = self._meters.pop(appid)
         task.cancel()
+        if self._clocked == appid:
+            self._clocked = ""
+        await self.release_clock()
         problem = (await asyncio.gather(task, return_exceptions=True))[0]
         if isinstance(problem, fps.Unavailable):
             self._fps_problem = str(problem)
@@ -730,6 +745,135 @@ class Engine:
             return record
         return {**record, "fps": fps.report(record["fps"], cls._generated(record))}
 
+    # ------------------------------------------------------------ graphics driver
+
+    def _options(self, appid: str) -> list[str]:
+        """Driver options the AI may choose. Only for games whose launch options belong to the game alone."""
+        game = self.installed.get(appid)
+        return drivers.available(self.hardware) if self.settings.driver and game and not game.shortcut else []
+
+    def _driver(self, record: dict, plan: dict, trigger: str) -> list[dict]:
+        chosen = drivers.choose(plan, self._options(record["appid"]))
+        if trigger != "tune":
+            return chosen
+        old = record.get("driver") or []  # a correction may add options, but does not take back earlier ones
+        return old + [item for item in chosen if item["env"] not in {other["env"] for other in old}]
+
+    @staticmethod
+    def _driver_changed(record: dict) -> bool:
+        return bool(record.get("driver")) or (record.get("clock") or {}).get("mode") == "high"
+
+    def _driver_env(self, appid: str) -> list[str]:
+        return [item["env"] for item in self.store.games[appid].get("driver") or []] if self.settings.driver else []
+
+    def driver_jobs(self) -> list[str]:
+        """Games whose launch options in Steam do not match the choice yet."""
+        return [
+            appid for appid, record in self.store.games.items()
+            if self._driver_env(appid) != (record.get("driver_set") or {}).get("asked", [])
+        ]
+
+    def _new_options(self, appid: str, current: str) -> tuple[str, dict]:
+        asked, old = self._driver_env(appid), self.store.games[appid].get("driver_set") or {}
+        if "next" in old and current.strip() == old["text"].strip():
+            old = old["next"]  # Steam took the last change, but was closed before it was confirmed
+        clean = drivers.remove(current, old.get("added", []), old.get("bare", False))
+        value, added = drivers.add(clean, asked)
+        return value, {"asked": asked, "added": added, "bare": bool(added) and "%command%" not in clean}
+
+    def driver_options(self, appid: str, current: str) -> str:
+        """What the launch options should become. The frontend writes them, because only Steam's UI can."""
+        value, state = self._new_options(appid, current)
+        # Remembered before Steam gets the text: whatever happens next, the options can be found and removed again.
+        old = self.store.games[appid].get("driver_set") or {}
+        self.store.games[appid]["driver_set"] = {**old, "next": state, "text": value}
+        self.store.save()
+        return value
+
+    async def driver_written(self, appid: str, current: str) -> None:
+        """``current`` was read back from Steam. If it is not the new text, the job stays open."""
+        saved = self.store.games[appid].get("driver_set") or {}
+        if "next" not in saved or current.strip() != saved["text"].strip():
+            self._log.warning("Launch options of %s: Steam did not take the change", appid)
+            return
+        state = saved["next"]
+        skipped = len(state["asked"]) - len(state["added"])
+        self._log.info("Launch options of %s: %d driver options set, %d left to the player", appid, len(state["added"]), skipped)
+        await self._set(appid, driver_set=state)
+
+    async def release_clock(self) -> None:
+        """Back to automatic, unless someone else changed it in the meantime."""
+        self._trial = None
+        for _, meter, _ in self._meters.values():
+            meter.sink = None
+        if self._held.exists():
+            level = await self.clock.level()
+            if not level or level == "high" and not await self.clock.set("auto"):
+                self._log.warning("The graphics clock could not be set back to automatic")
+                return
+            self._held.unlink(missing_ok=True)
+
+    async def _raise_clock(self) -> bool:
+        self._held.touch()
+        return await self.clock.set("high")
+
+    async def _tune_clock(self, appid: str) -> None:
+        """Called every 5 seconds while one game runs: use the clock that was found best, or test it."""
+        record = self.store.games.get(appid, {})
+        _, meter, phase = self._meters[appid]
+        if self._trial:
+            await self._try_clock(appid, record, meter)
+            return
+        if not self.settings.driver or self._clocked == appid or phase != "after" or self._generated(record):
+            return
+        mode = (record.get("clock") or {}).get("mode")
+        if not mode:
+            wanted, top = fps.goal(self.hardware)
+            if meter.seconds < fps.MIN_SECONDS:
+                return
+            if meter.held or meter.average >= top:  # a frame limit would hide the difference; at the goal it would only cost power
+                self._clocked = appid
+                return
+        self._clocked = appid
+        if mode == "auto" or await self.clock.level() != "auto":  # not available here, or the player set it by hand
+            return
+        if mode == "high":
+            if not await self._raise_clock():
+                await self.release_clock()
+            return
+        self._log.info("Testing the graphics clock in %s", appid)
+        self._trial = drivers.Trial(meter)
+
+    async def _try_clock(self, appid: str, record: dict, meter: drivers.SplitMeter) -> None:
+        trial = self._trial
+        if not trial.tick():
+            return
+        if await self.clock.level() != drivers.ORDER[len(trial.blocks) - 1]:
+            self._log.info("Clock test in %s stopped: the clock was changed from outside", appid)
+            await self.release_clock()
+            return
+        if not trial.done:
+            if trial.wanted != drivers.ORDER[len(trial.blocks) - 1]:
+                if not (await self._raise_clock() if trial.wanted == "high" else await self.clock.set("auto")):
+                    await self.release_clock()
+            return
+        better, auto, high = trial.result(), trial.total("auto"), trial.total("high")
+        await self.release_clock()
+        if better is None:
+            return
+        self._log.info("Clock test in %s: %s automatic, %s high", appid, auto, high)
+        result = f"{auto.average:.0f} FPS with the automatic clock, {high.average:.0f} with the high one"
+        if better:
+            await self._raise_clock()
+            meter.__init__()  # from here on only the kept clock counts
+            meter.merge(high)
+            record["fps"] = {"before": record.get("fps", {}).get("before")}
+            text = f"Graphics clock kept high while this game runs: {result}. Uses more battery."
+        else:
+            meter.merge(auto)
+            text = f"Graphics clock left on automatic: {result}."
+        await self._set(appid, clock={"mode": "high" if better else "auto", "text": text})
+
     # ------------------------------------------------------------ restore
 
     async def restore(self, appid: str) -> dict:
@@ -741,7 +885,9 @@ class Engine:
             game = self.installed.get(appid)
             if not game:
                 return {"ok": False, "message": "The game is not installed"}
-            if not self.backups.files(appid):
+            record = self.store.games.get(appid, {})
+            driver = self._driver_changed(record)
+            if not self.backups.files(appid) and not driver:
                 return {"ok": False, "message": "There is no backup for this game"}
             roots = await asyncio.to_thread(detector.config_roots, game, self.steam, self.home)
             restored, problems = await asyncio.to_thread(self.backups.restore, appid, roots)
@@ -749,6 +895,7 @@ class Engine:
                 self._log.warning("Restore %s: %s", appid, problem)
             self._waiting.pop(appid, None)
             self.store.games.setdefault(appid, {"appid": appid})["rolled_back"] = True  # only a manual run may undo this
+            self.store.games[appid].update(driver=[], clock=None)
             if problems:
                 message = f"Restored {len(restored)} files, {len(problems)} failed. {problems[0]}"
                 await self._set(appid, status="error", message=message, retry_at=0)
@@ -757,7 +904,10 @@ class Engine:
                 appid, status="restored", message="", changes=[], sources=[], summary="", retry_at=0, tuned=False,
                 picked=False, tunes=0, test="", predicted=False,
             )
-            return {"ok": True, "message": f"Restored {len(restored)} original files"}
+            parts = [f"Restored {len(restored)} original files"] if restored or not driver else []
+            if driver:
+                parts.append("driver settings reset" if parts else "Driver settings reset")
+            return {"ok": True, "message": " and ".join(parts)}
 
     # ------------------------------------------------------------ UI state
 
@@ -774,7 +924,7 @@ class Engine:
                     "appid": appid,
                     "name": game.name if game else record.get("name", appid),
                     "status": record.get("status", "new"),
-                    "has_backup": bool(self.backups.files(appid)) if record else False,
+                    "has_backup": bool(record and (self._driver_changed(record) or self.backups.files(appid))),
                     "updated": bool(game and record.get("buildid") and record["buildid"] != game.buildid),
                 }
             )

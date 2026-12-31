@@ -41,6 +41,7 @@ import {
 import { PasteField } from "./PasteField";
 import { PhoneModal } from "./PhoneModal";
 import { PickGames } from "./PickGames";
+import { syncDrivers } from "./drivers";
 import { watchGames } from "./lifecycle";
 import { overlayShown, showOverlay } from "./overlay";
 
@@ -154,6 +155,18 @@ function GameCard({ game, measuring, problem }: { game: GameRecord; measuring: b
           </div>
         )}
         {game.test && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.test}</div>}
+        {(game.driver ?? []).map((item) => (
+          <div key={item.env} style={small}>
+            Graphics driver: <b>{item.name}</b>{" "}
+            {!game.driver_set?.asked?.includes(item.env)
+              ? "(not in the launch options yet)"
+              : game.driver_set.added?.includes(item.env)
+                ? "(on from the next start)"
+                : "(your own launch options were kept)"}
+            . {item.reason}
+          </div>
+        ))}
+        {game.clock && <div style={small}>{game.clock.text}</div>}
         <Fps fps={game.fps} measuring={measuring} problem={problem} />
         {game.updated && <div style={small}>The game was updated since. Re-optimize if it reset its settings.</div>}
         {!!game.stack?.length && (
@@ -470,9 +483,10 @@ function Content() {
   const { settings, games, hardware } = state;
   const queued = games.filter((g) => g.status === "queued" || g.status === "working").length;
   const game = games.find((g) => g.appid === picked) ?? games.find((g) => g.appid === state.last) ?? games[0];
-  const toggle = async (name: "auto_optimize" | "web_search", value: boolean) => {
+  const toggle = async (name: "auto_optimize" | "web_search" | "driver", value: boolean) => {
     try {
       setState(await setToggle(name, value));
+      if (name === "driver") syncDrivers();
     } catch (error) {
       setFailed(String(error));
     }
@@ -507,6 +521,14 @@ function Content() {
             label="Use Live Web Search"
             checked={settings.web_search}
             onChange={(value) => toggle("web_search", value)}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Tune Graphics Driver"
+            description="Driver options that fit the game, and a test of the graphics clock while you play"
+            checked={settings.driver}
+            onChange={(value) => toggle("driver", value)}
           />
         </PanelSectionRow>
         <PanelSectionRow>
@@ -608,7 +630,9 @@ export default definePlugin(() => {
   const stopWatching = watchGames();
   const listener = addEventListener<[record: GameRecord, toast: string]>(UPDATE_EVENT, (_record, toast) => {
     if (toast) toaster.toast({ title: "AutoOpt AI", body: toast });
+    syncDrivers();
   });
+  syncDrivers();
   return {
     name: "AutoOpt AI",
     titleView: <div className={staticClasses.Title}>AutoOpt AI</div>,

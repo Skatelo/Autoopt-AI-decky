@@ -78,11 +78,11 @@ def test_a_steam_deck_has_nothing_switched_off(tmp_path):
 
 
 def test_smt_switched_off_is_reported_with_what_to_do(tmp_path):
-    findings = check(tmp_path, smt_control="off", smt_active="0")
-    finding = find(findings, "SMT")
-    assert finding["state"] == "blocked"
-    assert "hiding 4 threads" in finding["label"]
-    assert "BIOS" in finding["detail"]
+    findings = check(tmp_path, online="0-3", smt_control="off", smt_active="0")
+    assert len(findings) == 1  # not a second time as offline threads
+    assert findings[0]["state"] == "blocked"
+    assert "hiding 4 threads" in findings[0]["label"]
+    assert "smt/control" in findings[0]["detail"] and "not the BIOS" in findings[0]["detail"]
 
 
 def test_threads_that_are_offline_are_reported(tmp_path):
@@ -95,6 +95,11 @@ def test_processors_without_smt_are_not_a_problem(tmp_path):
     findings = check(tmp_path, smt_control="notsupported", smt_active="0")
     assert find(findings, "multithreading not available")["state"] == "none"
     assert not any(item["state"] == "blocked" for item in findings)
+    assert "BIOS" in findings[0]["detail"]  # Linux reports the same when the BIOS has it off
+
+
+def test_smt_forced_off_by_a_boot_option(tmp_path):
+    assert "nosmt=force" in check(tmp_path, smt_control="forceoff", smt_active="0")[0]["detail"]
 
 
 @pytest.mark.parametrize(
@@ -175,11 +180,6 @@ def test_a_single_number_in_a_cpu_list_works(tmp_path):
 def test_one_thread_per_core_is_worded_as_such(tmp_path):
     findings = check(tmp_path, cpus="0-3", online="0-3", smt_control="on", smt_active="1")
     assert "one thread per core" in find(findings, "CPU")["label"]
-
-
-def test_smt_control_written_as_zero_is_off(tmp_path):
-    findings = check(tmp_path, smt_control="0", smt_active="0")
-    assert find(findings, "SMT")["state"] == "blocked"
 
 
 def test_a_missing_online_list_still_reports_the_cpu(tmp_path):

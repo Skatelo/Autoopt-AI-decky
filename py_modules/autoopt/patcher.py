@@ -37,10 +37,20 @@ class Reject(Exception):
 
 # ---------------------------------------------------------------- the AI's plan
 
+DRIVER_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["name", "reason"],
+        "properties": {"name": {"type": "string"}, "reason": {"type": "string"}},
+    },
+}
+
 PLAN_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["edits", "summary", "tested", "sources"],
+    "required": ["edits", "driver", "summary", "tested", "sources"],
     "properties": {
         "edits": {
             "type": "array",
@@ -53,6 +63,7 @@ PLAN_SCHEMA = {
                 },
             },
         },
+        "driver": DRIVER_SCHEMA,
         "summary": {"type": "string"},
         "tested": {"type": "boolean"},
         "sources": {"type": "array", "items": {"type": "string"}},
@@ -73,8 +84,12 @@ def json_answer(text: str, wanted: str) -> dict:
 
 
 def _summary(plan: dict) -> dict:
-    sources = plan.get("sources")
+    sources, driver = plan.get("sources"), plan.get("driver")
     return {
+        "driver": [
+            {"name": item["name"], "reason": str(item.get("reason") or "")[:200]}
+            for item in (driver if isinstance(driver, list) else []) if isinstance(item, dict) and isinstance(item.get("name"), str)
+        ],
         "summary": str(plan.get("summary") or "")[:500],
         "tested": plan.get("tested") is True,
         "sources": [s for s in sources if isinstance(s, str)][:20] if isinstance(sources, list) else [],
@@ -104,7 +119,7 @@ MAX_ADVICE = 25
 ADVICE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["settings", "summary", "tested", "sources"],
+    "required": ["settings", "driver", "summary", "tested", "sources"],
     "properties": {
         "settings": {
             "type": "array",
@@ -115,6 +130,7 @@ ADVICE_SCHEMA = {
                 "properties": {name: {"type": "string"} for name in ("name", "value", "reason")},
             },
         },
+        "driver": DRIVER_SCHEMA,
         "summary": {"type": "string"},
         "tested": {"type": "boolean"},
         "sources": {"type": "array", "items": {"type": "string"}},

@@ -34,9 +34,11 @@ class Plugin:
         return self.engine.state()
 
     async def set_toggle(self, name: str, value: bool) -> dict:
-        if name in ("auto_optimize", "web_search"):
+        if name in ("auto_optimize", "web_search", "driver"):
             setattr(self.engine.settings, name, bool(value))
             self.engine.settings.save()
+        if name == "driver" and not value:
+            await self.engine.release_clock()
         return self.engine.state()
 
     async def save_keys(self, payload: dict) -> dict:
@@ -116,6 +118,15 @@ class Plugin:
 
     async def optimize_games(self, appids: list[str]) -> dict:
         return await self.engine.pick([str(appid) for appid in appids])
+
+    async def driver_jobs(self) -> list[str]:
+        return self.engine.driver_jobs()
+
+    async def driver_options(self, appid: str, current: str) -> str:
+        return self.engine.driver_options(str(appid), str(current))
+
+    async def driver_written(self, appid: str, current: str) -> None:
+        await self.engine.driver_written(str(appid), str(current))
 
     async def menu_start(self, appid: str) -> dict:
         return await self.engine.menu_start(str(appid))
