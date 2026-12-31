@@ -64,6 +64,16 @@ def test_driver_calls_from_the_ui(plugin, tmp_path):
     assert asyncio.run(plugin.driver_jobs()) == []
 
 
+def test_the_frame_generation_choice_of_the_ui_is_kept(plugin):
+    engine = plugin.engine
+    assert not asyncio.run(plugin.set_framegen(5, 3))["ok"]  # never optimized
+    engine.store.update("5", name="x", status="optimized")
+    assert asyncio.run(plugin.set_framegen(5, 3))["ok"]  # the AppID can be a number here
+    again = Engine(home=engine.home, decky_home=engine.decky_home, settings_dir=engine.settings_dir, emit=None, log=logging.getLogger("decky"))
+    assert again.store.games["5"]["framegen"] == 3  # after a restart
+    assert not asyncio.run(plugin.set_framegen(5, 9))["ok"] and engine.store.games["5"]["framegen"] == 3
+
+
 def test_driver_news_reach_the_ui_once(plugin):
     plugin.engine.store.drivers = {"change": "Mesa 1 → 2", "told": False}
     plugin.engine._drivers_checked.set()
