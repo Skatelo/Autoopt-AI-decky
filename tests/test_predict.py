@@ -9,7 +9,7 @@ from conftest import APPID
 from test_any_game import TIP, advice
 from test_engine import CONFIG, GOOD, Play, Rig, edit, gemini, play, rig  # noqa: F401
 
-from autoopt import ai_client, detector, engine as engine_module, fps, patcher, search
+from autoopt import ai_client, detector, engine as engine_module, fps, patcher, prompt, search
 
 LOWER = [edit("sg.ShadowQuality", "0", "ScalabilityGroups")]
 
@@ -171,7 +171,7 @@ def test_the_ai_gets_what_the_machine_knows(rig, world, play, load):  # noqa: F8
 
     asyncio.run(go())
     text = rig.asked[0]["json_body"]["input"]
-    assert "GOAL: about 60 FPS" in text and "engine: Unreal Engine, built-in upscalers: FSR" in text
+    assert "GOAL: at least 60 FPS" in text and "engine: Unreal Engine, built-in upscalers: FSR" in text
     assert "- Heavy Game (Unity): 20 FPS average" in text and "graphics card 97% busy" in text
     assert "PLAY TEST of this game" in text and "the graphics card is probably the limit" in text
 
@@ -187,20 +187,62 @@ def _meter(average, load=None, seconds=300, held=False):
     return meter
 
 
-@pytest.mark.parametrize("meter, verdict", [
-    (_meter(30, 98), "slow"), (_meter(30, 40), "cpu"), (_meter(30), "slow"), (_meter(58, 95), "good"),
-    (_meter(60, 40, held=True), "fast"), (_meter(60, 40), "good"), (_meter(60, held=True), "good"),
-    (_meter(30, 40, held=True), ""), (_meter(30, held=True), ""), (_meter(30, 98, held=True), "slow"),
-    (_meter(30, 98, seconds=60), "")])
-def test_judging_a_play_test(meter, verdict):
-    assert fps.judge(meter, 60) == verdict
-    assert fps.judge(fps.Meter(meter.saved()), 60) == verdict
+@pytest.mark.parametrize("meter, deck, pc", [
+    (_meter(30, 98), "slow", "slow"), (_meter(30, 40), "cpu", "cpu"), (_meter(30), "slow", "slow"),
+    (_meter(40, 97), "slow", "slow"), (_meter(58, 95), "good", "more"), (_meter(90, 97), "good", "more"),
+    (_meter(60, 40), "good", "more"), (_meter(135, 97), "good", "good"),
+    (_meter(60, 40, held=True), "fast", "capped"), (_meter(60, held=True), "good", "capped"),
+    (_meter(60, 97, held=True), "good", "more"), (_meter(144, 40, held=True), "fast", "fast"),
+    (_meter(30, 40, held=True), "capped", "capped"), (_meter(30, held=True), "capped", "capped"),
+    (_meter(30, 98, held=True), "slow", "slow"), (_meter(30, 98, seconds=60), "", "")])
+def test_judging_a_play_test(meter, deck, pc):
+    for saved in (meter, fps.Meter(meter.saved())):
+        assert (fps.judge(saved, 60, 60), fps.judge(saved, 60, 144)) == (deck, pc)
 
 
 @pytest.mark.parametrize("hardware, wanted", [
-    ({"model": "deck_oled", "refresh_hz": 90}, 40), ({"model": "", "refresh_hz": 144}, 60), ({"refresh_hz": 30}, 30), ({}, 60)])
+    ({"model": "deck_oled", "refresh_hz": 90}, (60, 60)), ({"model": "deck_lcd", "refresh_hz": 60}, (60, 60)),
+    ({"model": "", "refresh_hz": 144}, (60, 144)), ({"refresh_hz": 30}, (30, 30)), ({}, (60, 60))])
 def test_the_goal_fits_the_device(hardware, wanted):
     assert fps.goal(hardware) == wanted
+    assert ("NO UPPER LIMIT" in prompt.goal(wanted[0], hardware)) is (not hardware.get("model", "").startswith("deck"))
+
+
+@pytest.fixture
+def fast_screen(rig):  # noqa: F811
+    rig.hardware.update(model="generic", name="PC", refresh_hz=144)
+
+
+def test_a_pc_goes_beyond_60_but_keeps_the_last_correction(rig, play, load, fast_screen):  # noqa: F811
+    async def go():
+        await optimized(rig)
+        assert "NO UPPER LIMIT" in rig.asked[0]["json_body"]["input"] and "144 Hz" in rig.asked[0]["json_body"]["input"]
+        for number in range(4):
+            rig.web.routes["googleapis"] = gemini([edit("sg.TextureQuality", str(number % 2), "ScalabilityGroups")])
+            record = await watched(play, 11)
+            if not number:
+                assert record["test"].endswith("the goal is 60 or more. AutoOpt looks for more FPS without a visible loss.")
+        assert record["tunes"] == engine_module.MAX_TUNES - 1 and record["test"].endswith("Goal reached.")
+
+    asyncio.run(go())
+    assert len(rig.asked) == engine_module.MAX_TUNES
+
+
+def test_a_frame_limit_is_not_mistaken_for_spare_power(rig, play, load, fast_screen):  # noqa: F811
+    async def go():
+        await optimized(rig)
+        load["value"], play.even = 40, True
+        rig.web.routes["googleapis"] = gemini([])
+        record = await watched(play, 16.7)
+        assert "Switch off every FPS limit" in rig.asked[-1]["json_body"]["input"]
+        assert "check Frame Limit in the Performance tab" in record["test"] and record["tunes"] == 0
+        await watched(play, 16.7)
+        assert len(rig.asked) == 2  # the limit is outside the game, so asking again is useless
+        load["value"], play.even = 97, False  # the player lifted it
+        record = await watched(play, 25)
+        assert len(rig.asked) == 3 and "Play test: 40 FPS" in record["test"]  # not mixed with the limited sessions
+
+    asyncio.run(go())
 
 
 def test_a_slow_play_test_lowers_settings_and_restore_still_returns_the_original(rig, play, load):  # noqa: F811

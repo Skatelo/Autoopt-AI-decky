@@ -199,24 +199,32 @@ class Meter:
         return bool(self.frames) and near >= 0.8 * self.frames
 
 
-def goal(hardware: dict) -> int:
-    """The average FPS to aim for: 40 is the usual sweet spot of a Steam Deck, 60 of everything else."""
-    return min(40 if hardware.get("model", "").startswith("deck") else 60, hardware.get("refresh_hz") or 60)
+def goal(hardware: dict) -> tuple[int, int]:
+    """The average FPS every game should reach, and how far beyond that more FPS are worth a correction.
+
+    PCs have no upper limit, but gamescope reports only the frames that the screen showed.
+    """
+    screen = hardware.get("refresh_hz") or 60
+    wanted = min(60, screen)
+    return wanted, wanted if hardware.get("model", "").startswith("deck") else screen
 
 
-def judge(meter: Meter, wanted: int) -> str:
+def judge(meter: Meter, wanted: int, top: int) -> str:
     """What a play test says about the settings.
 
-    "slow": too heavy for the graphics card, "cpu": too heavy for the processor, "fast": room for better graphics,
-    "good": keep them, "": no conclusion possible.
+    "slow": too heavy for the graphics card, "cpu": too heavy for the processor, "capped": held down by a frame limit,
+    "more": reaches the goal but not the top, "fast": room for better graphics, "good": keep them,
+    "": not enough play for a conclusion.
     """
     if meter.seconds < MIN_SECONDS:
         return ""
     load = meter.load
-    if meter.average >= 0.9 * wanted:
+    if meter.average >= 0.9 * top:
         return "fast" if meter.held and load is not None and load <= IDLE else "good"
     if meter.held and (load is None or load < 90):
-        return ""  # a frame limit below the goal, probably chosen by the player
+        return "capped"
+    if meter.average >= 0.9 * wanted:
+        return "more"
     return "cpu" if load is not None and load <= IDLE else "slow"
 
 

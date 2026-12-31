@@ -40,7 +40,7 @@ class Rig:
         # The model lookup has its own tests; here every request is one paid AI call.
         monkeypatch.setattr(ai_client, "_newest", {"gemini": ("gemini-helium", time.time())})
         monkeypatch.setattr(detector, "running_games", lambda *_: set(self.running))
-        self.hardware = {"name": "Steam Deck OLED", "cpu": "", "gpu": "AMD Custom GPU 0932", "ram_mb": 14000, "vram_mb": 1024, "resolution": "1280x800",
+        self.hardware = {"model": "deck_oled", "name": "Steam Deck OLED", "cpu": "", "gpu": "AMD Custom GPU 0932", "ram_mb": 14000, "vram_mb": 1024, "resolution": "1280x800",
                          "refresh_hz": 90, "external_display": False}
         monkeypatch.setattr(detector, "detect_hardware", lambda: self.hardware)
         self.engine = self.new_engine()
@@ -351,13 +351,13 @@ class Play:
     """Sessions with a faked gamescope that shows frames of a fixed length."""
 
     def __init__(self, rig, monkeypatch):
-        self.rig, self.ms, self.problem = rig, 25, None
+        self.rig, self.ms, self.problem, self.even = rig, 25, None, False
 
         async def measure(appid, meter, limit):
             if self.problem:
                 raise self.problem
             while meter.seconds < min(300, limit):
-                meter.add(self.ms * (0.7 + 0.3 * (meter.frames % 3)))
+                meter.add(self.ms * (1 if self.even else 0.7 + 0.3 * (meter.frames % 3)))
             await asyncio.Event().wait()
 
         monkeypatch.setattr(fps, "measure", measure)

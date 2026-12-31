@@ -411,19 +411,20 @@ class Engine:
             return
         await asyncio.to_thread(patcher.commit, appid, changes, self.backups)
         self._log.info("Optimized %s: %d changes in %d files", appid, len(applied), len(changes))
+        capped = self._capped(record)
         if applied:  # new settings need a new measurement
             record["fps"] = {"before": record.get("fps", {}).get("before")}
         tunes = 0
         if trigger == "tune":
             tunes = record.get("tunes", 0) + 1
             if not applied:  # asking again after the next session would bring nothing new
-                tunes = MAX_TUNES
+                tunes = tunes - 1 if capped else MAX_TUNES  # without the limit, a play test can still show something new
                 record["test"] = f"{record.get('test', '').partition(' AutoOpt ')[0]} AutoOpt found nothing better to change.".strip()
             toast = f"{game.name}: settings corrected after your play test" if applied else ""
             applied = _merge(record.get("changes") or [], applied)
         else:
             toast = f"Auto-Optimized {game.name} (Max Visuals + FPS)" if applied else f"{game.name} is already optimal"
-            record["test"] = ""
+            record["test"], record["capped"] = "", False
         await self._set(
             appid,
             toast=toast,
@@ -515,7 +516,7 @@ class Engine:
             common |= {"tunes": record.get("tunes", 0) + 1, "unused": True}
             advice = advice or record["advice"]
         else:
-            common |= {"tunes": 0, "test": "", "unused": False}
+            common |= {"tunes": 0, "test": "", "unused": False, "capped": False}
         if not advice:
             await self._set(
                 appid, status="no_config", summary="", sources=[], **common,
@@ -529,14 +530,14 @@ class Engine:
 
     def _notes(self, appid: str, scan: detector.Scan) -> list[str]:
         """What this machine knows: the goal, the game's files, and how games really ran here."""
-        wanted, record = fps.goal(self.hardware), self.store.games[appid]
-        notes = [f"GOAL: about {wanted} FPS on average in demanding scenes, without stutter, at the best graphics that allow it."]
+        (wanted, top), record = fps.goal(self.hardware), self.store.games[appid]
+        notes = [prompt.goal(wanted, self.hardware)]
         if scan.engine or scan.features:
             files = f"engine: {scan.engine or 'unknown'}, built-in upscalers: {', '.join(sorted(scan.features)) or 'none found'}"
             notes.append(f"FOUND IN THE GAME'S FILES: {files}")
         meter = self._meter(record)
         if meter.seconds >= fps.MIN_SECONDS and not self._generated(record):
-            notes.append(prompt.play_test(meter, fps.judge(meter, wanted), record))
+            notes.append(prompt.play_test(meter, fps.judge(meter, wanted, top), record))
         others = []
         for other in sorted(self.store.games.values(), key=lambda item: item.get("time") or 0, reverse=True):
             meter = self._meter(other)
@@ -644,20 +645,29 @@ class Engine:
         advice = record["status"] == "advice"
         if advice and record.get("unused"):
             return  # the last correction is not in the game's menu yet, so this says nothing new
-        meter, wanted, tunes = self._meter(record), fps.goal(self.hardware), record.get("tunes", 0)
-        verdict = fps.judge(meter, wanted)
+        meter, (wanted, top), tunes = self._meter(record), fps.goal(self.hardware), record.get("tunes", 0)
+        verdict = fps.judge(meter, wanted, top)
         if not verdict:
             return
-        average = f"Play test: {meter.average:.0f} FPS on average, the goal is {wanted}."
-        more = self.settings.ready() and tunes < MAX_TUNES - (verdict == "fast") and self._wanted(appid, "tune")
-        do = "looks for better settings to choose in the menu" if advice else ("raises" if verdict == "fast" else "lowers") + " some settings"
-        text = {
-            "good": "Goal reached.",
-            "fast": f"There is room for better graphics, so AutoOpt {do}." if more else "Goal reached.",
-        }.get(verdict, f"AutoOpt {do}." if more else "This is the best AutoOpt could find.")
-        await self._set(appid, test=f"{average} {text}")
+        average = f"Play test: {meter.average:.0f} FPS on average, the goal is {wanted}{' or more' if top > wanted else ''}."
+        allowed = MAX_TUNES - (verdict in ("fast", "more"))  # the last correction is kept for a game that is too slow
+        more = self.settings.ready() and tunes < allowed and self._wanted(appid, "tune")
+        if verdict == "capped":
+            average += " A frame limit holds it there. Also check Frame Limit in the Performance tab of the Steam menu."
+            more = more and not record.get("capped")  # a limit outside the game's settings stays, so ask only once
+        do = {"fast": "raises some settings", "more": "looks for more FPS without a visible loss", "capped": "removes limits in the game's settings"}
+        do = "looks for better settings to choose in the menu" if advice else do.get(verdict, "lowers some settings")
+        text = "This is the best AutoOpt could find." if verdict in ("slow", "cpu") else "" if verdict == "capped" else "Goal reached."
         if more and verdict != "good":
+            text = f"{'There is room for better graphics, so ' if verdict == 'fast' else ''}AutoOpt {do}."
+        await self._set(appid, test=f"{average} {text}".strip())
+        if more and verdict != "good":
+            if verdict == "capped":
+                record["capped"] = True
             await self.enqueue(appid, "tune")
+
+    def _capped(self, record: dict) -> bool:
+        return fps.judge(self._meter(record), *fps.goal(self.hardware)) == "capped"
 
     async def watch_fps(self) -> None:
         running = await asyncio.to_thread(detector.running_games)
@@ -671,6 +681,8 @@ class Engine:
         for appid in (running & self.installed.keys()) - self._meters.keys() - in_menu:
             record = self.store.games.get(appid, {})
             phase = "after" if self._tuned(record) else "before"
+            if phase == "after" and self._capped(record):
+                record["fps"].pop("after")  # says nothing about the settings, so the limit may be gone now: measure again
             done = fps.Meter(record.get("fps", {}).get(phase)).seconds
             meter = fps.Meter()
             task = asyncio.create_task(fps.measure(appid, meter, fps.MAX_SECONDS - done))

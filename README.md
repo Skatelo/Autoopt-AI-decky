@@ -10,7 +10,7 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 4. **Ask.** The AI returns strict JSON edits. Every edit is checked on the device; anything unsafe is dropped.
 5. **Back up, then write.** The original is stored first. Only the changed values are replaced, so comments and formatting stay the same.
    - **Nothing to edit?** Some games use binary files or store settings online. For those, the panel shows **Recommended settings ready**: press **Show Settings** and choose them in the game's menu, or let the AI do it with **Let AI Set These in the Game**.
-6. **Measure and correct.** It records the game's real frame rate before and after the changes and shows whether they helped. If a game misses the FPS goal, or has room for better graphics, the settings are corrected after you close it.
+6. **Measure and correct.** It records the game's real frame rate before and after the changes and shows whether they helped. If a game misses the FPS goal, could run faster, or has room for better graphics, the settings are corrected after you close it.
 
 ## Choose games to optimize, without starting them
 
@@ -26,13 +26,17 @@ A new game has no guides yet, so AutoOpt predicts and then checks the prediction
 
 1. **Predict.** The AI compares your hardware with what is known on day one: the system requirements, Valve's own test on Steam Deck and Steam Machine, the game engine and upscalers found in the game's files, early reviews, and how other games ran on your device. If nobody has tested settings for the game yet, the panel says **Predicted**.
 2. **Test.** Play as usual. AutoOpt measures the FPS and, on AMD, how busy the graphics card is. It needs at least 2 minutes after the first one.
-3. **Correct.** The goal is 40 FPS on average on a Steam Deck and 60 on any other PC.
+3. **Correct.** The goal is 60 FPS on average on every device. On a Steam Deck that is the target. On other PCs it is the minimum, with no upper limit: FPS limits and V-Sync in the game's settings are switched off, and AutoOpt goes for as many FPS as the hardware can give.
    - Too slow, graphics card busy: the most expensive settings go down a step.
    - Too slow, graphics card not busy: settings that load the processor go down.
-   - FPS at their limit and the graphics card has room: the graphics go up. This needs an AMD card, because other drivers do not report the load.
-   - Goal reached: nothing changes.
+   - Held down by a frame limit: limits in the game's settings are switched off. If one is set in SteamOS, the panel tells you, because AutoOpt does not change it.
+   - 60 or more, but below the refresh rate of a PC's screen: expensive settings that are hardly visible go down a step.
+   - FPS at the top (60 on a Steam Deck, the screen's refresh rate on a PC) and the graphics card has room: the graphics go up. This needs an AMD card, because other drivers do not report the load.
+   - Otherwise nothing changes.
 
-There are at most 3 corrections per game, each with its own AI request, and the third happens only if the game is too slow, so it never ends on a raise. **Optimize Now** starts over. Sessions with frame generation are not judged, because generated frames say nothing about the settings. For games without editable files, a correction is a new list for the menu.
+   A heavy game may not reach 60 FPS on a Steam Deck even with low settings. AutoOpt then gets as close as it can. SteamOS reports only frames that the screen showed, so FPS above the refresh rate are not measured.
+
+There are at most 3 corrections per game, each with its own AI request, and the third happens only if the game is too slow or held by a frame limit, so it never ends on a raise. **Optimize Now** starts over. Sessions with frame generation are not judged, because generated frames say nothing about the settings. For games without editable files, a correction is a new list for the menu.
 
 ## Install
 
