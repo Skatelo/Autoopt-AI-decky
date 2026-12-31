@@ -34,11 +34,25 @@ def domain_of(url: str) -> str:
     return host.removeprefix("www.").lower()
 
 
-def queries(game: str) -> list[str]:
+def device(hardware: dict) -> str:
+    """What to search for besides the game: the console, or the graphics card of any other PC."""
+    model = hardware.get("model", "")
+    if model.startswith("deck"):
+        return "Steam Deck"
+    if model == "steam_machine":
+        return "Steam Machine"
+    cards = [name for name in hardware.get("gpu", "").split(" + ") if name and not re.search(r"\bGPU \w{4}:\w{4}$", name)]
+    card = next((name for name in cards if "NVIDIA" in name), cards[0] if cards else "")
+    return re.split(r" / |/| \[", card)[0]
+
+
+def queries(game: str, machine: str = "Steam Deck") -> list[str]:
     name = re.sub(r"[\u2122\u00ae\u00a9\"]", "", game).strip()
     return [
         f'"{name}" Steam Deck SteamOS optimized settings (site:steamdeckhq.com OR site:protondb.com '
-        "OR site:reddit.com/r/SteamDeck OR site:reddit.com/r/SteamOS)",
+        "OR site:reddit.com/r/SteamDeck OR site:reddit.com/r/SteamOS)"
+        if machine == "Steam Deck"
+        else f'"{name}" {machine or "PC"} best settings benchmark FPS performance review',
         f'"{name}" config file ini tweaks stutter fix PCGamingWiki',
     ]
 
@@ -202,6 +216,75 @@ async def protondb(appid: str) -> list[Result]:
     return [Result("ProtonDB summary", f"https://www.protondb.com/app/{appid}", text)]
 
 
+# These know every game, but nothing about its settings: enough for a prediction, not for a tested recommendation.
+GENERAL_SITES = {"store.steampowered.com", "steampowered.com", "protondb.com"}
+_VALVE_DEVICES = (("", "Steam Deck"), ("steamos_", "other SteamOS devices"), ("machine_", "Steam Machine"))
+_VALVE_RATINGS = {1: "unsupported", 2: "playable", 3: "verified"}
+
+
+async def _steam_id(game: str) -> str:
+    """The Steam number of a game bought elsewhere, if Steam sells it too."""
+    found = await net.request_json(
+        "GET", "https://store.steampowered.com/api/storesearch/", params={"term": game, "cc": "US", "l": "english"}
+    )
+    return next((str(item["id"]) for item in found.get("items", []) if _same_title(str(item["name"]), game)), "")
+
+
+async def requirements(appid: str) -> list[Result]:
+    """Release date, genres and system requirements: known for every game, even on its first day."""
+    data = await net.request_json(
+        "GET", "https://store.steampowered.com/api/appdetails",
+        params={"appids": appid, "filters": "basic,release_date,genres", "l": "english"},
+    )
+    data = data[appid]["data"]
+    needs = data.get("pc_requirements") or {}  # an empty list when there are none
+    lines = [f"Released: {data.get('release_date', {}).get('date') or 'not yet'}"]
+    lines.append("Genres: " + ", ".join(str(genre["description"]) for genre in data.get("genres") or []))
+    for part in ("minimum", "recommended"):
+        text = _clean(re.sub(r"<br\s*/?>|</li>", "; ", str(needs.get(part) or "")))
+        lines.append(re.sub(r"(; )+", "; ", text.replace(":;", ":"))[:900])
+    return [Result("Steam store: system requirements", f"https://store.steampowered.com/app/{appid}", "\n".join(filter(None, lines)))]
+
+
+async def valve_test(appid: str) -> list[Result]:
+    """Valve tests games on its own devices, often before they come out."""
+    data = await net.request_json(
+        "GET", "https://store.steampowered.com/saleaction/ajaxgetdeckappcompatibilityreport", params={"nAppID": appid}
+    )
+    report, lines = data.get("results") or {}, []
+    for prefix, name in _VALVE_DEVICES:
+        rating = _VALVE_RATINGS.get(report.get(f"{prefix}resolved_category"))
+        if rating:
+            tokens = [str(item.get("loc_token", "")).rpartition("_")[2] for item in report.get(f"{prefix}resolved_items") or []]
+            notes = [re.sub(r"(?<=[a-z])(?=[A-Z])", " ", token).lower() for token in tokens if "Perform" in token]
+            lines.append(f"{name}: {rating}" + (f" ({'; '.join(notes)})" if notes else ""))
+    url = f"https://store.steampowered.com/app/{appid}#valve"
+    return [Result("Valve's own compatibility test", url, "\n".join(lines))] if lines else []
+
+
+async def _direct(name: str, call) -> tuple[list[Result], list[str]]:
+    try:
+        return await call, []
+    except (net.HttpError, net.NetworkError, KeyError, TypeError, AttributeError) as error:
+        return [], [f"{name}: {type(error).__name__}"]
+
+
+async def facts(game: str, appid: str) -> tuple[list[Result], list[str]]:
+    """What Steam itself knows. ``appid`` is empty for a game that was not bought on Steam."""
+    notes: list[str] = []
+    if not appid:
+        try:
+            appid = await _steam_id(game)
+        except (net.HttpError, net.NetworkError, KeyError, TypeError, AttributeError) as error:
+            notes.append(f"steam: {type(error).__name__}")
+        if not appid:
+            return [], notes
+    outcomes = await asyncio.gather(
+        _direct("steam", requirements(appid)), _direct("valve", valve_test(appid)), _direct("protondb", protondb(appid))
+    )
+    return [r for results, _ in outcomes for r in results], notes + [note for _, more in outcomes for note in more]
+
+
 _ENGINES = {"tinyfish": tinyfish, "tavily": tavily, "brave": brave, "duckduckgo": duckduckgo}
 _LABELS = {"tinyfish": "TinyFish", "tavily": "Tavily", "brave": "Brave Search"}
 
@@ -231,7 +314,9 @@ async def check(provider: str, keys: dict[str, str]) -> tuple[bool, str]:
     return False, f"But {label} {problem}. DuckDuckGo is used instead."
 
 
-async def research(game: str, appid: str, provider: str, keys: dict[str, str]) -> tuple[list[Result], list[str]]:
+async def research(
+    game: str, appid: str, provider: str, keys: dict[str, str], machine: str = "Steam Deck"
+) -> tuple[list[Result], list[str]]:
     """Search with the best available engine. Returns results and notes on what failed."""
     order = _order(provider, keys)
 
@@ -239,7 +324,7 @@ async def research(game: str, appid: str, provider: str, keys: dict[str, str]) -
         notes = []
         for name in order:
             results = []
-            for query in queries(game):
+            for query in queries(game, machine):
                 try:
                     results += await _ENGINES[name](query, keys.get(name, ""))
                 except net.HttpError as error:
@@ -256,21 +341,12 @@ async def research(game: str, appid: str, provider: str, keys: dict[str, str]) -
             notes.append(f"{name}: no results")
         return [], notes
 
-    async def direct(name: str, call) -> tuple[list[Result], list[str]]:
-        try:
-            return await call, []
-        except (net.HttpError, net.NetworkError, KeyError, TypeError, AttributeError) as error:
-            return [], [f"{name}: {type(error).__name__}"]
-
     outcomes = await asyncio.gather(
-        direct("steamdeckhq", steamdeckhq(game)),
-        direct("pcgamingwiki", pcgamingwiki(game)),
-        web(),
-        direct("protondb", protondb(appid)),
+        facts(game, appid), _direct("steamdeckhq", steamdeckhq(game)), _direct("pcgamingwiki", pcgamingwiki(game)), web()
     )
     unique: dict[str, Result] = {}
     for results, _ in outcomes:
         for result in results:
             if result.url.startswith("http") and result.snippet:
                 unique.setdefault(result.url, result)
-    return list(unique.values())[:14], [note for _, notes in outcomes for note in notes]
+    return list(unique.values())[:16], [note for _, notes in outcomes for note in notes]

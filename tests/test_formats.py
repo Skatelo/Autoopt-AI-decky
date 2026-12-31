@@ -181,10 +181,10 @@ def rig(world, web, monkeypatch):
     return rig
 
 
-def run(rig):
+def run(rig, trigger="manual"):
     async def go():
         await rig.engine._refresh()
-        await rig.engine.enqueue(APPID, "manual")
+        await rig.engine.enqueue(APPID, trigger)
         await rig.drain()
 
     asyncio.run(go())
@@ -209,7 +209,7 @@ def test_a_game_that_never_ran_says_so(rig, bare):
     import shutil
 
     shutil.rmtree(bare.user.parents[3])
-    assert run(rig)["message"].startswith("Start the game once")
+    assert run(rig, trigger="install")["message"].startswith("Start the game once")
 
 
 def test_a_damaged_settings_file_is_named_and_left_alone(rig, bare):

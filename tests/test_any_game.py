@@ -105,7 +105,7 @@ def test_other_registry_values_are_refused(key, value):
 def test_registry_game_is_optimized_and_restore_keeps_progress(rig, registry):
     rig.web.routes["generativelanguage"] = gemini([edit("ShadowQuality", "1", SECTION, REG)])
     assert run(rig)["status"] == "optimized"
-    sent = rig.web.calls[0]["json_body"]["input"]
+    sent = rig.asked[0]["json_body"]["input"]
     assert "ShadowQuality = 3" in sent and "Coins" not in sent and "PlayerProgress" not in sent
     assert registry.read_text() == KATAMARI.replace("dword:00000003", "dword:00000001")
     # The player continues: more coins and another resolution. Neither may be lost.
@@ -156,11 +156,11 @@ def test_a_game_without_any_editable_file_gets_settings_to_choose(rig):
     assert record["status"] == "advice" and "graphics menu" in record["message"]
     assert record["advice"] == [{"key": "Shadow Quality", "new": "Medium", "reason": "Costs the most"}]
     assert record["sources"] == ["pcgamingwiki.com"] and not record.get("changes") and not record.get("tuned")
-    assert "<config_files>" not in rig.web.calls[0]["json_body"]["input"]
+    assert "<config_files>" not in rig.asked[0]["json_body"]["input"]
     run(rig, trigger="close")
-    assert len(rig.web.calls) == 1  # closing the game again costs nothing
+    assert len(rig.asked) == 1  # closing the game again costs nothing
     run(rig)
-    assert len(rig.web.calls) == 2  # asking for it does
+    assert len(rig.asked) == 2  # asking for it does
 
 
 def test_a_file_that_appears_later_is_used_instead_of_advice(rig, registry):
@@ -217,7 +217,7 @@ def test_plain_exe_uses_steams_own_windows_folder(rig, world):
     assert add(world, {"appid": ID, "AppName": "Cool", "Exe": f'"{exe}"'})[str(ID)].install_dir == world.home / "Games/Cool"
     rig.web.routes["generativelanguage"] = gemini([edit("ShadowQuality", "1", SECTION, REG)])
     assert run(rig, str(ID))["status"] == "optimized"
-    assert "Steam AppID" not in rig.web.calls[0]["json_body"]["input"] and registry.read_text() != KATAMARI
+    assert "Steam AppID" not in rig.asked[0]["json_body"]["input"] and registry.read_text() != KATAMARI
 
 
 INI = "[G]\nShadow=3\nTexture=2\nBloom=1\n"
@@ -323,16 +323,17 @@ def test_damaged_launcher_files_are_survived(world):
 
 def test_unusable_advice_is_asked_for_once_more(rig):
     rig.web.routes["generativelanguage"] = advice([{"name": "Shadows"}])
-    assert run(rig)["status"] == "error" and len(rig.web.calls) == 2
+    assert run(rig)["status"] == "error" and len(rig.asked) == 2
 
 
 def test_advice_waits_for_a_key_and_for_the_first_start(rig, world):
     import shutil
 
     rig.engine.settings.api_keys.clear()
-    assert run(rig)["status"] == "needs_key"
+    assert run(rig, trigger="close")["status"] == "needs_key"
     shutil.rmtree(world.user.parents[3])
-    assert run(rig)["status"] == "no_config"
+    rig.engine.store.games.clear()
+    assert run(rig, trigger="install")["status"] == "no_config"
     rig.engine.settings.update({"api_key": "k" * 20})
     rig.web.routes["generativelanguage"] = advice([TIP])
     assert run(rig, trigger="close")["status"] == "advice"  # a Linux game has no Windows folder, but it did run

@@ -54,7 +54,9 @@ class KeyProblem(AIError):
 
 
 class Unavailable(AIError):
-    """Offline, rate limited or overloaded: worth retrying later."""
+    """Offline, rate limited or overloaded: worth retrying later, after ``wait`` seconds if the provider named a time."""
+
+    wait = 0.0
 
 
 class SearchUnavailable(Unavailable):
@@ -212,7 +214,12 @@ def _explain(error: net.HttpError, settings: Settings) -> AIError:
     if error.status == 404:
         return AIError(f"Model or endpoint not found. {message}".strip())
     if error.status == 429:
-        return Unavailable(f"Rate limit or quota reached (HTTP 429). Try again later. {message}".strip())
+        problem = Unavailable(f"Rate limit or quota reached (HTTP 429). Try again later. {message}".strip())
+        # Gemini names the time of a daily limit only in its text: "Please retry in 16h4m33s".
+        named = re.search(r"retry in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", message)
+        parts = [float((part or "0").rstrip(".") or 0) for part in named.groups()] if named else [0, 0, 0]
+        problem.wait = min(86400.0, max(error.retry_after or 0, parts[0] * 3600 + parts[1] * 60 + parts[2]))
+        return problem
     if error.status in (408, 409) or error.status >= 500:
         return Unavailable(f"Provider is busy (HTTP {error.status}). {message}".strip())
     return AIError(f"Request refused (HTTP {error.status}). {message}".strip())

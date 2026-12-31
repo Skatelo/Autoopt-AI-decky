@@ -4,13 +4,35 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 
 ## How it works
 
-1. **Trigger.** You close a game, or a new game finishes installing and already has config files. Each game is optimized once. Games that were installed before the plugin are handled the next time you close them.
+1. **Trigger.** You choose games in the panel, you close a game, or a new game finishes installing and already has config files. Games that were installed before the plugin are handled the next time you close them.
 2. **Scan.** It finds the game's settings: text files of any type (recognized by their content) in the Proton prefix, the install folder, Steam's `userdata` folder and, for Linux versions, the home folder, plus graphics values in the game's own Windows registry (many Unity games). It also detects your device, CPU, graphics card, memory, display, and MAKO, OptiScaler, LSFG-VK or MultiFrameGen.
 3. **Research.** With a paid Gemini key, Gemini uses Google Search. Free Gemini keys and all other providers get results from SteamDeckHQ, PCGamingWiki and ProtonDB, plus TinyFish, Tavily, Brave or DuckDuckGo.
 4. **Ask.** The AI returns strict JSON edits. Every edit is checked on the device; anything unsafe is dropped.
 5. **Back up, then write.** The original is stored first. Only the changed values are replaced, so comments and formatting stay the same.
    - **Nothing to edit?** Some games use binary files or store settings online. For those, the panel shows **Recommended settings ready**: press **Show Settings** and choose them in the game's menu, or let the AI do it with **Let AI Set These in the Game**.
-6. **Measure.** It records the game's real frame rate before and after the changes and shows whether they helped.
+6. **Measure and correct.** It records the game's real frame rate before and after the changes and shows whether they helped. If a game misses the FPS goal, or has room for better graphics, the settings are corrected after you close it.
+
+## Choose games to optimize, without starting them
+
+Press **Choose Games to Optimize**, switch on any games you want and press **Optimize**. The games stay closed, and you can keep using the device. This also works with **Auto-Optimize Games** turned off: then only the games you choose are ever optimized.
+
+- **The game was played before:** its settings files exist, so they are edited right away.
+- **The game was never started:** nearly all games create their settings files on the first start, so there is nothing to edit yet. You get a list of settings for the game's menu. After your first session AutoOpt looks for the files and edits them by itself.
+- **Many games at once:** free AI plans have a daily limit (20 requests a day for Gemini's main model in December 2026, and a game needs one or two). When it is reached, the rest continue by themselves once the limit resets.
+
+## New games: predict, then test
+
+A new game has no guides yet, so AutoOpt predicts and then checks the prediction while you play.
+
+1. **Predict.** The AI compares your hardware with what is known on day one: the system requirements, Valve's own test on Steam Deck and Steam Machine, the game engine and upscalers found in the game's files, early reviews, and how other games ran on your device. If nobody has tested settings for the game yet, the panel says **Predicted**.
+2. **Test.** Play as usual. AutoOpt measures the FPS and, on AMD, how busy the graphics card is. It needs at least 2 minutes after the first one.
+3. **Correct.** The goal is 40 FPS on average on a Steam Deck and 60 on any other PC.
+   - Too slow, graphics card busy: the most expensive settings go down a step.
+   - Too slow, graphics card not busy: settings that load the processor go down.
+   - FPS at their limit and the graphics card has room: the graphics go up. This needs an AMD card, because other drivers do not report the load.
+   - Goal reached: nothing changes.
+
+There are at most 3 corrections per game, each with its own AI request, and the third happens only if the game is too slow, so it never ends on a raise. **Optimize Now** starts over. Sessions with frame generation are not judged, because generated frames say nothing about the settings. For games without editable files, a correction is a new list for the menu.
 
 ## Install
 
@@ -73,7 +95,7 @@ If a game was optimized before it was measured, press **Restore Original Backup*
 
 **On the device:** Select **AI API Key**, then type the key or use **Paste** on the on-screen keyboard. The text below the field shows how many characters arrived. Press **Save & Test Key**: it sends a real request and tells you whether the key works. A search key is tested the same way.
 
-A free key from [Google AI Studio](https://aistudio.google.com/apikey) is enough. Google Search is not part of the free tier, so the plugin then uses SteamDeckHQ, PCGamingWiki, ProtonDB and a web search. On the free tier, Google may use what you send to improve its products.
+A free key from [Google AI Studio](https://aistudio.google.com/apikey) is enough. Google Search is not part of the free tier, so the plugin then uses the Steam store, SteamDeckHQ, PCGamingWiki, ProtonDB and a web search. On the free tier, Google may use what you send to improve its products.
 
 **Web search:** DuckDuckGo works without a key but often blocks automated searches. TinyFish is free too and more dependable: create a key at [agent.tinyfish.ai/api-keys](https://agent.tinyfish.ai/api-keys), choose **TinyFish** under **Search Provider** and enter it there. The plugin sends two searches per game. If TinyFish fails or reaches its limit, DuckDuckGo takes over.
 
@@ -93,7 +115,7 @@ CUSTOM_BASE_URL=http://192.168.1.10:11434/v1
 
 The file is imported again only when its content changes. You can delete it afterwards.
 
-Keys are stored unencrypted in `settings.json`, readable only by your user (mode `0600`). They are never logged and never sent back to the UI. The AI provider receives the game name, hardware summary, detected tools and graphics settings. File paths outside the game's folders, account names and IDs are left out.
+Keys are stored unencrypted in `settings.json`, readable only by your user (mode `0600`). They are never logged and never sent back to the UI. The AI provider receives the game name, hardware summary, detected tools and graphics settings, and the measured FPS and names of up to 8 other games. File paths outside the game's folders, account names and IDs are left out.
 
 ## AI models
 
@@ -133,8 +155,9 @@ These are enforced in code, whatever the AI answers:
 - Not every anti-cheat leaves files that the plugin can recognize. Do not let the AI use the menu of an online competitive game.
 - Some games reset their files or ignore registry values at startup. The FPS comparison shows whether the changes had an effect.
 - Named options such as `DepthOfField=High` are only turned off when the AI knows the right word for that game.
-- The plugin reports slower results but does not undo them by itself. Use **Restore Original Backup**.
-- Each game is optimized once. After docking to a different display, press **Re-Optimize Now**.
+- Predictions can be wrong, most of all for a new game. The play test corrects them, but only if you play at least 3 minutes in Game Mode.
+- Results slower than before are reported but not undone. Use **Restore Original Backup**.
+- After docking to a different display, press **Re-Optimize Now**.
 - Video memory is only read for AMD cards. For NVIDIA and Intel the AI goes by the card's name.
 - A model family that a provider renames or replaces needs a plugin update.
 - DuckDuckGo sometimes blocks automated searches. SteamDeckHQ, PCGamingWiki and ProtonDB are queried directly, so research still works.

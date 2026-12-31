@@ -40,6 +40,7 @@ import {
 } from "./api";
 import { PasteField } from "./PasteField";
 import { PhoneModal } from "./PhoneModal";
+import { PickGames } from "./PickGames";
 import { watchGames } from "./lifecycle";
 
 const PROVIDERS: { data: Provider; label: string }[] = [
@@ -59,7 +60,7 @@ const SEARCH_PROVIDERS: { data: SearchProvider; label: string }[] = [
 ];
 
 const STATUS: Record<Status, { text: string; color: string }> = {
-  new: { text: "Runs after you close the game", color: "#8b929a" },
+  new: { text: "Not optimized yet", color: "#8b929a" },
   queued: { text: "Queued", color: "#66c0f4" },
   working: { text: "Optimizing…", color: "#66c0f4" },
   waiting: { text: "Waiting for the game to close", color: "#66c0f4" },
@@ -70,6 +71,7 @@ const STATUS: Record<Status, { text: string; color: string }> = {
   needs_key: { text: "API key needed", color: "#e5b143" },
   skipped: { text: "Not optimized", color: "#8b929a" },
   error: { text: "Not optimized", color: "#e35e5e" },
+  postponed: { text: "Waiting for the AI provider", color: "#e5b143" },
   uninstalled: { text: "Not installed", color: "#8b929a" },
 };
 
@@ -145,6 +147,12 @@ function GameCard({ game, measuring, problem }: { game: GameRecord; measuring: b
           {game.status === "optimized" && ` · ${changes.length} ${changes.length === 1 ? "change" : "changes"}`}
         </div>
         {game.message && <div style={small}>{game.message}</div>}
+        {game.predicted && (game.status === "optimized" || game.status === "advice") && (
+          <div style={{ color: "#e5b143", fontSize: 12 }}>
+            Predicted: no tested settings for this game were found yet. Play it for a few minutes, and AutoOpt checks how well they fit.
+          </div>
+        )}
+        {game.test && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.test}</div>}
         <Fps fps={game.fps} measuring={measuring} problem={problem} />
         {game.updated && <div style={small}>The game was updated since. Re-optimize if it reset its settings.</div>}
         {!!game.stack?.length && (
@@ -428,6 +436,7 @@ function Content() {
   }
 
   const { settings, games, hardware } = state;
+  const queued = games.filter((g) => g.status === "queued" || g.status === "working").length;
   const game = games.find((g) => g.appid === picked) ?? games.find((g) => g.appid === state.last) ?? games[0];
   const toggle = async (name: "auto_optimize" | "web_search", value: boolean) => {
     try {
@@ -473,6 +482,16 @@ function Content() {
       <PanelSection title="Game">
         {game ? (
           <>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={!settings.ready}
+                description={queued ? `${queued} ${queued === 1 ? "game" : "games"} in progress` : undefined}
+                onClick={() => showModal(<PickGames games={games} describe={(g) => STATUS[g.status].text} onDone={(result) => act(Promise.resolve(result))} />)}
+              >
+                Choose Games to Optimize
+              </ButtonItem>
+            </PanelSectionRow>
             <PanelSectionRow>
               <DropdownItem
                 layout="below"

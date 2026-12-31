@@ -16,6 +16,7 @@ from pathlib import Path
 WARMUP_SECONDS = 60  # launchers, logos and shader compilation are not gameplay
 MAX_FRAME_MS = 1000  # longer gaps are loading, sleep or the Steam menu
 MIN_SECONDS = 120  # less play than this proves nothing
+IDLE = 65  # percent: a graphics card less busy than this could draw more
 CLEAR = 0.1  # a smaller change of the average can come from playing a different place
 MAX_SECONDS = 1800  # per phase; more would not change the result
 
@@ -126,6 +127,7 @@ class Meter:
         self.frames = int(saved.get("frames", 0))
         self.seconds = float(saved.get("seconds", 0))
         self.bins = {int(key): int(count) for key, count in saved.get("bins", {}).items()}
+        self.busy = list(saved.get("busy", (0, 0)))  # graphics card load: sum of all samples, number of samples
 
     def add(self, ms: float) -> None:
         if 0 < ms <= MAX_FRAME_MS:
@@ -139,9 +141,25 @@ class Meter:
         self.seconds += other.seconds
         for key, count in other.bins.items():
             self.bins[key] = self.bins.get(key, 0) + count
+        self.busy = [mine + theirs for mine, theirs in zip(self.busy, other.busy)]
+
+    def add_load(self, percent: int | None) -> None:
+        if percent is not None and self.frames:  # not during the warm-up
+            self.busy = [self.busy[0] + percent, self.busy[1] + 1]
 
     def saved(self) -> dict:
-        return {"frames": self.frames, "seconds": round(self.seconds, 2), "bins": {str(k): v for k, v in self.bins.items()}}
+        return {
+            "frames": self.frames, "seconds": round(self.seconds, 2), "bins": {str(k): v for k, v in self.bins.items()},
+            **({"busy": self.busy} if self.busy[1] else {}),
+        }
+
+    @property
+    def load(self) -> int | None:
+        return round(self.busy[0] / self.busy[1]) if self.busy[1] else None
+
+    def __str__(self) -> str:
+        load = "" if self.load is None else f", graphics card {self.load}% busy"
+        return f"{self.average:.0f} FPS average, {self.low:.0f} FPS in the slowest 1%{load}"
 
     @property
     def middle(self) -> int:
@@ -179,6 +197,27 @@ class Meter:
         """Nearly every frame took equally long: a frame limit or the screen, not the hardware."""
         near = sum(count for key, count in self.bins.items() if abs(key - self.middle) <= 3)
         return bool(self.frames) and near >= 0.8 * self.frames
+
+
+def goal(hardware: dict) -> int:
+    """The average FPS to aim for: 40 is the usual sweet spot of a Steam Deck, 60 of everything else."""
+    return min(40 if hardware.get("model", "").startswith("deck") else 60, hardware.get("refresh_hz") or 60)
+
+
+def judge(meter: Meter, wanted: int) -> str:
+    """What a play test says about the settings.
+
+    "slow": too heavy for the graphics card, "cpu": too heavy for the processor, "fast": room for better graphics,
+    "good": keep them, "": no conclusion possible.
+    """
+    if meter.seconds < MIN_SECONDS:
+        return ""
+    load = meter.load
+    if meter.average >= 0.9 * wanted:
+        return "fast" if meter.held and load is not None and load <= IDLE else "good"
+    if meter.held and (load is None or load < 90):
+        return ""  # a frame limit below the goal, probably chosen by the player
+    return "cpu" if load is not None and load <= IDLE else "slow"
 
 
 def _public(meter: Meter) -> dict:

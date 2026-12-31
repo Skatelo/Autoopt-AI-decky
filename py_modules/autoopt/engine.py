@@ -20,9 +20,24 @@ RETRY_DELAYS = (300, 1800, 7200)
 FINISHED = {"optimized", "restored"}
 # Give up on a game after this many failed answers, so it cannot use up API credit forever.
 MAX_FAILURES = 5
+MAX_TUNES = 3  # corrections after play tests. The last one may only lower, so that it cannot end too slow.
 NON_STEAM = "non-steam"  # in the list of known games: non-Steam games are part of the baseline
 _FRAME_GEN = re.compile(r"frame_?gen|dlssg|fsr3?_?fg", re.I)
 _OFF = {"0", "false", "off", "no", "none", ""}
+
+
+def _predicted(plan: dict, sources: list[str]) -> bool:
+    """Neither tests nor recommended settings of this game were found."""
+    return not plan["tested"] or not set(sources) - search.GENERAL_SITES
+
+
+def _merge(old: list[dict], new: list[dict]) -> list[dict]:
+    """The list of changes after a correction: the first original value and the newest one."""
+    changes = {(item["file"], item["section"], item["key"]): item for item in old}
+    for item in new:
+        place = item["file"], item["section"], item["key"]
+        changes[place] = {**item, "old": changes[place]["old"]} if place in changes else item
+    return [item for item in changes.values() if item["old"] != item["new"]]
 
 
 class Engine:
@@ -107,16 +122,31 @@ class Engine:
 
     # ------------------------------------------------------------ triggers
 
+    def _allowed(self, record: dict) -> bool:
+        """With Auto-Optimize off, only the games the player picked."""
+        return self.settings.auto_optimize or bool(record.get("picked"))
+
     def _wanted(self, appid: str, trigger: str) -> bool:
         if trigger == "manual":
             return True
         record = self.store.games.get(appid, {})
         if record.get("rolled_back") or record.get("failures", 0) >= MAX_FAILURES:
             return False
-        return self.settings.auto_optimize and record.get("status") not in FINISHED
+        return self._allowed(record) and (trigger == "tune" or record.get("status") not in FINISHED)
+
+    async def pick(self, appids: list[str]) -> dict:
+        """Optimize these games now, without starting them."""
+        if not self.settings.ready():
+            return {"ok": False, "message": "Add an AI API key first"}
+        queued = 0
+        for appid in dict.fromkeys(appids):
+            queued += await self.enqueue(appid, "manual")
+        if not queued:
+            return {"ok": False, "message": "Already queued, or not installed"}
+        return {"ok": True, "message": f"{queued} game{'' if queued == 1 else 's'} queued. You can keep using the device."}
 
     async def enqueue(self, appid: str, trigger: str) -> bool:
-        """trigger: "install", "close", "retry" or "manual"."""
+        """trigger: "install", "close", "retry", "tune" (after a play test) or "manual"."""
         if appid in self._queued or appid == self.busy or not self._wanted(appid, trigger):
             return False
         game = self.installed.get(appid)
@@ -126,14 +156,15 @@ class Engine:
         if not game or appid in self._queued:
             return False
         self._queued.add(appid)
-        await self._set(appid, name=game.name, status="queued", message="", retry_at=0)
+        chosen = {"picked": True, "rolled_back": False} if trigger == "manual" else {}
+        await self._set(appid, name=game.name, status="queued", message="", retry_at=0, **chosen)
         self._queue.put_nowait((appid, trigger))
         return True
 
     async def game_closed(self, appid: str) -> None:
-        self._waiting.pop(appid, None)
+        wait = self._waiting.pop(appid, None)
         self.store.games.get(appid, {}).pop("attempts", None)
-        await self.enqueue(appid, "close")
+        await self.enqueue(appid, "tune" if wait and wait["trigger"] == "tune" else "close")
 
     def launch_finished(self, appid: str) -> None:
         """Steam finished *starting* the game. Wait for the process, then for its exit."""
@@ -149,7 +180,7 @@ class Engine:
                 if wait["seen"] or wait["trigger"] != "close":
                     await self.enqueue(appid, wait["trigger"])
         for appid, record in list(self.store.games.items()):
-            if record.get("status") == "error" and 0 < record.get("retry_at", 0) <= patcher.now():
+            if record.get("status") in ("error", "postponed") and 0 < record.get("retry_at", 0) <= patcher.now():
                 if not await self.enqueue(appid, "retry"):
                     record["retry_at"] = 0
 
@@ -190,7 +221,8 @@ class Engine:
             self._missing[appid] = self._missing.get(appid, 0) + 1 if gone else 0
             if self._missing[appid] >= 2 and record.get("status") != "uninstalled":
                 self.store.known.discard(appid)
-                record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], menu={}, ran=False)
+                record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], menu={}, ran=False,
+                              picked=False, tunes=0, test="", predicted=False)
                 self.store.save()
 
     async def keys_changed(self) -> None:
@@ -210,28 +242,36 @@ class Engine:
             async with self._lock:
                 if self._wanted(appid, trigger):
                     await self.optimize(appid, trigger)
+                elif trigger == "tune":
+                    await self._settle(appid)
                 elif not self.store.games.get(appid, {}).get("rolled_back"):  # switched off in the meantime
                     await self._set(appid, status="skipped", message="Auto-Optimize is off")
         finally:
             self.busy = ""
+        if trigger == "close":  # the session was measured, but its end was noticed here first
+            await self._after_play(appid)
 
     async def optimize(self, appid: str, trigger: str) -> None:
         game = self.installed.get(appid)
         if not game:
             await self._set(appid, status="error", message="Game is not installed", retry_at=0)
             return
-        if trigger == "close":
+        if trigger in ("close", "tune"):
             await asyncio.sleep(SETTLE_SECONDS)
         if await self._in_use(appid):
             await self._wait_for_close(appid, trigger)
             return
         await self._stop_measuring(appid)  # this session still belongs to the old settings
+        if trigger == "tune":
+            await self._correct(game)
+            return
         try:
             await self._optimize(game, trigger)
         except ai_client.KeyProblem as error:
             await self._set(appid, status="needs_key", message=str(error), retry_at=0)
         except ai_client.Unavailable as error:
-            await self._fail(appid, str(error), retry=True)
+            await self._fail(appid, str(error), retry=True, wait=error.wait)
+            await self._postpone_queue(appid)
         except (ai_client.AIError, patcher.PlanError, patcher.PatchError) as error:
             await self._fail(appid, str(error), retry=False)
         except OSError as error:
@@ -242,14 +282,48 @@ class Engine:
             self._log.error("Optimizing %s: %s", appid, self.settings.redact(repr(error)))
             await self._fail(appid, "Unexpected error, see the plugin log", retry=False)
 
+    async def _correct(self, game: detector.Game) -> None:
+        """Adjust the settings after a play test. The game is optimized already, so a failure here changes nothing."""
+        try:
+            await self._optimize(game, "tune")
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self._log.warning("Game %s not corrected: %s", game.appid, self.settings.redact(repr(error)))
+            await self._settle(game.appid, "The correction after your play test did not work. It is tried again after the next session.")
+
+    async def _settle(self, appid: str, message: str = "") -> None:
+        """Back to the finished state a game had before its correction."""
+        record = self.store.games[appid]
+        if record.get("rolled_back"):
+            return
+        advice = record.get("advice") and not record.get("changes")
+        await self._set(appid, status="advice" if advice else "optimized", message=message)
+
+    async def _postpone_queue(self, failed: str) -> None:
+        """The provider is busy or its daily limit is reached: the other games would only fail as well."""
+        again = self.store.games[failed].get("retry_at") or patcher.now() + RETRY_DELAYS[-1]
+        hours = round((again - patcher.now()) / 3600)
+        when = f"in about {hours} hour{'' if hours == 1 else 's'}" if hours else "in a few minutes"
+        message = f"Your AI provider is busy or at its limit. AutoOpt continues by itself {when}."
+        while not self._queue.empty():
+            appid, trigger = self._queue.get_nowait()
+            self._queued.discard(appid)
+            if trigger == "tune":
+                await self._settle(appid)
+            else:
+                await self._set(appid, status="postponed", retry_at=again, message=message)
+
     async def _wait_for_close(self, appid: str, trigger: str) -> None:
         self._waiting[appid] = {"since": time.monotonic(), "seen": True, "trigger": trigger}
         await self._set(appid, status="waiting", message="Waiting for the game to close")
 
-    async def _fail(self, appid: str, message: str, retry: bool) -> None:
+    async def _fail(self, appid: str, message: str, retry: bool, wait: float = 0) -> None:
         record = self.store.games.get(appid, {})
-        attempts = record.get("attempts", 0) + 1
+        limited = wait > RETRY_DELAYS[0]  # a daily limit is no failure of this game, so it does not use up its attempts
+        attempts = record.get("attempts", 0) + (not limited)
         again = retry and attempts <= len(RETRY_DELAYS)
+        delay = wait + 60 if limited else RETRY_DELAYS[attempts - 1] if again else 0
         self._log.warning("Game %s not optimized: %s", appid, self.settings.redact(message))
         await self._set(
             appid,
@@ -257,7 +331,7 @@ class Engine:
             message=self.settings.redact(message),
             attempts=attempts,
             failures=record.get("failures", 0) + (not retry),
-            retry_at=patcher.now() + RETRY_DELAYS[attempts - 1] if again else 0,
+            retry_at=patcher.now() + int(delay) if again else 0,
         )
 
     async def _optimize(self, game: detector.Game, trigger: str) -> None:
@@ -271,7 +345,7 @@ class Engine:
         stack = await asyncio.to_thread(
             detector.detect_stack, self.home, self.decky_home, self.steam, game, scan
         )
-        await self._set(appid, stack=stack)
+        await self._set(appid, stack=stack, engine=scan.engine)
         context = patcher.Context(
             stack=stack,
             refresh_hz=self.hardware["refresh_hz"],
@@ -294,16 +368,19 @@ class Engine:
             if unreal or any(map(patcher.is_editable, entries)):
                 files[config.id] = (config, data, text, encoding, bom)
                 described.append(prompt.describe_file(config.id, entries, unreal))
+        if not files and trigger == "tune" and not self.store.games[appid].get("advice"):
+            await self._settle(appid)  # the files are out of reach right now
+            return
         if not files:
             self._log.info("No config for %s: played=%s unreadable=%s", appid, scan.played, scan.unreadable[:5])
-            await self._advise(game, context, scan, trigger)
+            await self._advise(game, context, scan, trigger, self._notes(appid, scan))
             return
         if not self.settings.ready():
             await self._set(appid, status="needs_key", message="Add an AI API key to optimize this game")
             return
 
         plan, sources, cited = await self._ask(
-            game, context, described, prompt.SYSTEM, patcher.PLAN_SCHEMA, patcher.parse_plan
+            game, context, described, prompt.SYSTEM, patcher.PLAN_SCHEMA, patcher.parse_plan, self._notes(appid, scan)
         )
 
         # ---- validate and patch in memory
@@ -325,19 +402,36 @@ class Engine:
         if await self._in_use(appid):
             await self._wait_for_close(appid, trigger)
             return
-        if trigger != "manual" and not self.settings.auto_optimize:
+        record = self.store.games[appid]
+        if trigger != "manual" and not self._allowed(record):
+            if trigger == "tune":
+                await self._settle(appid)
+                return
             await self._set(appid, status="skipped", message="Auto-Optimize is off")
             return
         await asyncio.to_thread(patcher.commit, appid, changes, self.backups)
         self._log.info("Optimized %s: %d changes in %d files", appid, len(applied), len(changes))
-        record = self.store.games[appid]
         if applied:  # new settings need a new measurement
             record["fps"] = {"before": record.get("fps", {}).get("before")}
+        tunes = 0
+        if trigger == "tune":
+            tunes = record.get("tunes", 0) + 1
+            if not applied:  # asking again after the next session would bring nothing new
+                tunes = MAX_TUNES
+                record["test"] = f"{record.get('test', '').partition(' AutoOpt ')[0]} AutoOpt found nothing better to change.".strip()
+            toast = f"{game.name}: settings corrected after your play test" if applied else ""
+            applied = _merge(record.get("changes") or [], applied)
+        else:
+            toast = f"Auto-Optimized {game.name} (Max Visuals + FPS)" if applied else f"{game.name} is already optimal"
+            record["test"] = ""
         await self._set(
             appid,
-            toast=f"Auto-Optimized {game.name} (Max Visuals + FPS)" if applied else f"{game.name} is already optimal",
+            toast=toast,
             status="optimized",
             message="",
+            advice=[],
+            predicted=_predicted(plan, sources),
+            tunes=tunes,
             summary=plan["summary"],
             sources=sources,
             sources_cited=cited,
@@ -352,17 +446,15 @@ class Engine:
             retry_at=0,
         )
 
-    async def _ask(self, game: detector.Game, context: patcher.Context, files: list[str], system: str, schema: dict, parse):
+    async def _ask(self, game: detector.Game, context: patcher.Context, files: list[str], system: str, schema: dict, parse, notes: list[str]):
         """Research and ask the AI. Returns its parsed answer, the sites used, and whether those are proven."""
         settings = self.settings
         native = settings.google_search()
 
         async def ask() -> tuple[list[search.Result], str, ai_client.Answer]:
-            results: list[search.Result] = []
-            if settings.web_search and not native:
-                results = await self._research(game)
+            results = await self._research(game, native) if settings.web_search else []
             await self._set(game.appid, message="Asking the AI")
-            request = prompt.build(game, self.hardware, context, files, results, native)
+            request = prompt.build(game, self.hardware, context, files, results, native, notes)
             return results, request, await ai_client.complete(settings, system, request, schema=schema, search=native)
 
         try:
@@ -385,22 +477,31 @@ class Engine:
             sources = [s for s in dict.fromkeys(map(search.domain_of, plan["sources"])) if s in found]
         return plan, sources[:8], bool(answer.sources) or not native
 
-    async def _advise(self, game: detector.Game, context: patcher.Context, scan: detector.Scan, trigger: str) -> None:
+    async def _advise(self, game: detector.Game, context: patcher.Context, scan: detector.Scan, trigger: str, notes: list[str]) -> None:
         """Nothing can be edited: look up which settings to choose in the game's own menu."""
         appid, record = game.appid, self.store.games[game.appid]
         reason = f"AutoOpt cannot edit {scan.unreadable[0][:60]}. " if scan.unreadable else ""
         message = f"{reason}Choose these settings in the game's own graphics menu."
-        if not scan.played and not record.get("ran"):
-            await self._set(appid, status="no_config", message="Start the game once, then close it. AutoOpt continues by itself.")
+        new = not scan.played and not record.get("ran")
+        if new and not record.get("picked"):
+            await self._set(
+                appid, status="no_config",
+                message="Start the game once, then close it. AutoOpt continues by itself. For a prediction right now, press Optimize Now.",
+            )
             return
-        if record.get("advice") and trigger != "manual":
+        if new:
+            message = (
+                "Not started yet, so there are no settings files to edit. Use these in the game's graphics menu for now. After "
+                "your first session, AutoOpt looks for the files and edits them by itself."
+            )
+        if record.get("advice") and trigger not in ("manual", "tune"):
             await self._set(appid, status="advice", message=message)
             return
         if not self.settings.ready():
             await self._set(appid, status="needs_key", message="Add an AI API key to optimize this game")
             return
         plan, sources, cited = await self._ask(
-            game, context, [], prompt.ADVICE_SYSTEM, patcher.ADVICE_SCHEMA, patcher.parse_advice
+            game, context, [], prompt.ADVICE_SYSTEM, patcher.ADVICE_SCHEMA, patcher.parse_advice, notes
         )
         advice = []
         for item in plan["settings"]:
@@ -410,6 +511,11 @@ class Engine:
             except patcher.Reject as error:
                 self._log.info("Rejected advice %s: %s", item["key"], error)
         common = {"failures": 0, "attempts": 0, "retry_at": 0, "time": patcher.now()}
+        if trigger == "tune":
+            common |= {"tunes": record.get("tunes", 0) + 1, "unused": True}
+            advice = advice or record["advice"]
+        else:
+            common |= {"tunes": 0, "test": "", "unused": False}
         if not advice:
             await self._set(
                 appid, status="no_config", summary="", sources=[], **common,
@@ -418,13 +524,38 @@ class Engine:
             return
         await self._set(
             appid, toast=f"{game.name}: recommended settings are ready", status="advice", message=message, advice=advice,
-            summary=plan["summary"], sources=sources, sources_cited=cited, **common,
+            predicted=_predicted(plan, sources), changes=[], summary=plan["summary"], sources=sources, sources_cited=cited, **common,
         )
 
-    async def _research(self, game: detector.Game) -> list[search.Result]:
-        settings = self.settings
+    def _notes(self, appid: str, scan: detector.Scan) -> list[str]:
+        """What this machine knows: the goal, the game's files, and how games really ran here."""
+        wanted, record = fps.goal(self.hardware), self.store.games[appid]
+        notes = [f"GOAL: about {wanted} FPS on average in demanding scenes, without stutter, at the best graphics that allow it."]
+        if scan.engine or scan.features:
+            files = f"engine: {scan.engine or 'unknown'}, built-in upscalers: {', '.join(sorted(scan.features)) or 'none found'}"
+            notes.append(f"FOUND IN THE GAME'S FILES: {files}")
+        meter = self._meter(record)
+        if meter.seconds >= fps.MIN_SECONDS and not self._generated(record):
+            notes.append(prompt.play_test(meter, fps.judge(meter, wanted), record))
+        others = []
+        for other in sorted(self.store.games.values(), key=lambda item: item.get("time") or 0, reverse=True):
+            meter = self._meter(other)
+            if other is not record and meter.seconds >= fps.MIN_SECONDS and not self._generated(other):
+                others.append(f"- {other.get('name')}{f' ({engine})' if (engine := other.get('engine')) else ''}: {meter}")
+        if others:
+            notes.append("OTHER GAMES MEASURED ON THIS MACHINE:\n" + "\n".join(others[:8]))
+        return notes
+
+    async def _research(self, game: detector.Game, native: bool) -> list[search.Result]:
+        """Everything, or only what Steam knows if the AI searches the web by itself."""
+        settings, appid = self.settings, "" if game.shortcut else game.appid
         await self._set(game.appid, message="Searching the web")
-        results, notes = await search.research(game.name, game.appid, settings.search_provider, settings.search_keys)
+        if native:
+            results, notes = await search.facts(game.name, appid)
+        else:
+            results, notes = await search.research(
+                game.name, appid, settings.search_provider, settings.search_keys, search.device(self.hardware)
+            )
         for note in notes:
             self._log.info("Search: %s", settings.redact(note))
         return results
@@ -488,7 +619,7 @@ class Engine:
             count += " on screen, but check in the game that they were saved"
         self._log.info("Menu of %s: %s, not set: %s. %s", appid, count, ", ".join(run.left) or "none", problem)
         if changes:  # new settings need a new measurement
-            record.update(tuned=True, fps={"before": record.get("fps", {}).get("before")})
+            record.update(tuned=True, unused=False, fps={"before": record.get("fps", {}).get("before")})
         await self._set(
             appid, toast=f"{game.name}: {count}. {problem}".strip(),
             menu={"running": False, "message": f"{count}. {problem}".strip(), "changes": changes, "left": run.left},
@@ -501,10 +632,41 @@ class Engine:
         """Are changes from this plugin in the game's files right now?"""
         return bool(record.get("tuned", record.get("changes")))
 
+    def _meter(self, record: dict) -> fps.Meter:
+        """How the game ran with the settings it has now."""
+        return fps.Meter((record.get("fps") or {}).get("after" if self._tuned(record) else "before"))
+
+    async def _after_play(self, appid: str) -> None:
+        """A play test is over: tell the result, and correct the settings if they missed the goal."""
+        record = self.store.games.get(appid, {})
+        if not self._tuned(record) or record.get("status") not in ("optimized", "advice") or self._generated(record):
+            return
+        advice = record["status"] == "advice"
+        if advice and record.get("unused"):
+            return  # the last correction is not in the game's menu yet, so this says nothing new
+        meter, wanted, tunes = self._meter(record), fps.goal(self.hardware), record.get("tunes", 0)
+        verdict = fps.judge(meter, wanted)
+        if not verdict:
+            return
+        average = f"Play test: {meter.average:.0f} FPS on average, the goal is {wanted}."
+        more = self.settings.ready() and tunes < MAX_TUNES - (verdict == "fast") and self._wanted(appid, "tune")
+        do = "looks for better settings to choose in the menu" if advice else ("raises" if verdict == "fast" else "lowers") + " some settings"
+        text = {
+            "good": "Goal reached.",
+            "fast": f"There is room for better graphics, so AutoOpt {do}." if more else "Goal reached.",
+        }.get(verdict, f"AutoOpt {do}." if more else "This is the best AutoOpt could find.")
+        await self._set(appid, test=f"{average} {text}")
+        if more and verdict != "good":
+            await self.enqueue(appid, "tune")
+
     async def watch_fps(self) -> None:
         running = await asyncio.to_thread(detector.running_games)
         for appid in self._meters.keys() - running:
             await self._stop_measuring(appid)
+            await self._after_play(appid)
+        load = await asyncio.to_thread(detector.gpu_busy) if self._meters else None
+        for _, meter, _ in self._meters.values():
+            meter.add_load(load)
         in_menu = {self._menu[0]} if self._menu else set()
         for appid in (running & self.installed.keys()) - self._meters.keys() - in_menu:
             record = self.store.games.get(appid, {})
@@ -542,15 +704,19 @@ class Engine:
             )
 
     @staticmethod
-    def _public(record: dict) -> dict:
-        """The record for the UI: the FPS verdict instead of the raw histogram."""
-        if not record.get("fps"):
-            return record
-        generated = any(item.get("active") and item.get("frame_gen") for item in record.get("stack", [])) or any(
+    def _generated(record: dict) -> bool:
+        """Does a frame generator add to the measured FPS?"""
+        return any(item.get("active") and item.get("frame_gen") for item in record.get("stack", [])) or any(
             _FRAME_GEN.search(change["key"]) and str(change["new"]).strip().lower() not in _OFF
             for change in record.get("changes", [])
         )
-        return {**record, "fps": fps.report(record["fps"], generated)}
+
+    @classmethod
+    def _public(cls, record: dict) -> dict:
+        """The record for the UI: the FPS verdict instead of the raw histogram."""
+        if not record.get("fps"):
+            return record
+        return {**record, "fps": fps.report(record["fps"], cls._generated(record))}
 
     # ------------------------------------------------------------ restore
 
@@ -576,7 +742,8 @@ class Engine:
                 await self._set(appid, status="error", message=message, retry_at=0)
                 return {"ok": False, "message": message}
             await self._set(
-                appid, status="restored", message="", changes=[], sources=[], summary="", retry_at=0, tuned=False
+                appid, status="restored", message="", changes=[], sources=[], summary="", retry_at=0, tuned=False,
+                picked=False, tunes=0, test="", predicted=False,
             )
             return {"ok": True, "message": f"Restored {len(restored)} original files"}
 

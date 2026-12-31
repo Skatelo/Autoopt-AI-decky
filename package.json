@@ -1,6 +1,6 @@
 {
   "name": "autoopt-ai",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "Zero-touch AI graphics config optimizer for SteamOS",
   "type": "module",
   "scripts": {

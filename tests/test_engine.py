@@ -16,8 +16,8 @@ CONFIG = f"prefix/{UE_DIR}/GameUserSettings.ini"
 ENGINE_INI = f"prefix/{UE_DIR}/Engine.ini"
 
 
-def gemini(edits, sources=("steamdeckhq.com",)):
-    text = json.dumps({"edits": edits, "summary": "Tuned.", "sources": list(sources)})
+def gemini(edits, sources=("steamdeckhq.com",), tested=True):
+    text = json.dumps({"edits": edits, "summary": "Tuned.", "tested": tested, "sources": list(sources)})
     notes = [{"type": "url_citation", "title": s, "url": f"https://{s}"} for s in sources]
     return {"status": "completed", "steps": [{"type": "model_output", "content": [{"type": "text", "text": text, "annotations": notes}]}]}
 
@@ -67,6 +67,11 @@ class Rig:
         return self.engine.store.games.get(appid, {})
 
     @property
+    def asked(self):
+        """Requests to the AI, which are the ones that cost something."""
+        return [call for call in self.web.calls if "json_body" in call]
+
+    @property
     def toasts(self):
         return [toast for _, toast in self.events if toast]
 
@@ -89,10 +94,10 @@ def test_first_close_optimizes_once_and_only_once(rig, caplog):
     assert (rig.world.settings / "backups" / APPID / CONFIG).read_bytes() == USER_SETTINGS.encode()
 
     rig.close()
-    assert len(rig.web.calls) == 1
+    assert len(rig.asked) == 1
     rig.engine = rig.new_engine()  # still remembered after a restart
     rig.close()
-    assert len(rig.web.calls) == 1
+    assert len(rig.asked) == 1
 
     assert KEY not in caplog.text
     assert KEY not in json.dumps(rig.engine.state())
@@ -103,7 +108,7 @@ def test_first_close_optimizes_once_and_only_once(rig, caplog):
 def test_prompt_has_context_but_no_private_data(rig):
     rig.world.launch_options("~/.local/bin/mako-run %command%")
     rig.close()
-    body = rig.web.calls[0]["json_body"]
+    body = rig.asked[0]["json_body"]
     assert body["tools"] == [{"type": "google_search"}]
     for part in ("Test Game", "Steam Deck OLED", '"refresh_hz": 90', "MAKO", "sg.ShadowQuality = 3", "UNREAL_ENGINE_INI"):
         assert part in body["input"]
@@ -117,7 +122,7 @@ def test_free_gemini_key_falls_back_to_free_sources(rig):
     record = rig.close()
     assert record["status"] == "optimized" and record["sources"] == ["protondb.com"]
     asked = [call["json_body"] for call in rig.web.calls if "googleapis" in call["url"]]
-    assert len(asked) == 2 and "ProtonDB tier gold" in asked[1]["input"] and "ProtonDB tier" not in asked[0]["input"]
+    assert len(asked) == 2 and "ProtonDB tier gold" in asked[1]["input"]
 
 
 def test_stack_rules_are_enforced_and_neighbours_untouched(rig):
@@ -137,14 +142,14 @@ def test_restore_and_no_automatic_rerun(rig):
     rig.close()
     result = asyncio.run(rig.engine.restore(APPID))
     assert result["ok"] and rig.world.config.read_bytes() == USER_SETTINGS.encode()
-    assert rig.close()["status"] == "restored" and len(rig.web.calls) == 1
+    assert rig.close()["status"] == "restored" and len(rig.asked) == 1
 
     async def manual():
         assert await rig.engine.enqueue(APPID, "manual")
         await rig.drain()
 
     asyncio.run(manual())
-    assert rig.engine.store.games[APPID]["status"] == "optimized" and len(rig.web.calls) == 2
+    assert rig.engine.store.games[APPID]["status"] == "optimized" and len(rig.asked) == 2
 
 
 def test_install_watcher_takes_a_baseline_then_queues_new_games(rig):
@@ -245,7 +250,7 @@ def test_prose_instead_of_json_never_touches_files(rig):
     rig.web.routes["googleapis"] = {"status": "completed", "steps": [
         {"type": "model_output", "content": [{"type": "text", "text": "I would lower shadows."}]}]}
     assert rig.close()["status"] == "error"
-    assert len(rig.web.calls) == 2  # asked once more, then gave up
+    assert len(rig.asked) == 2  # asked once more, then gave up
     assert rig.world.config.read_bytes() == USER_SETTINGS.encode()
 
 
@@ -253,7 +258,7 @@ def test_a_game_that_keeps_failing_stops_costing_credit(rig):
     rig.web.routes["googleapis"] = gemini([{"bad": 1}])
     for _ in range(8):
         rig.close()
-    assert len(rig.web.calls) == 2 * engine_module.MAX_FAILURES
+    assert len(rig.asked) == 2 * engine_module.MAX_FAILURES
     assert asyncio.run(rig.engine.enqueue(APPID, "manual"))
 
 
@@ -263,7 +268,7 @@ def test_partly_failed_restore_is_not_reoptimized_automatically(rig):
     result = asyncio.run(rig.engine.restore(APPID))
     assert not result["ok"] and "damaged" in result["message"]
     rig.close()
-    assert len(rig.web.calls) == 1
+    assert len(rig.asked) == 1
 
 
 def test_restore_wins_over_a_run_that_was_already_queued(rig):
@@ -298,7 +303,7 @@ def test_other_providers_get_presearched_snippets(rig):
 def test_web_search_off_means_no_search(rig):
     rig.engine.settings.web_search = False
     rig.close()
-    assert "tools" not in rig.web.calls[0]["json_body"]
+    assert "tools" not in rig.asked[0]["json_body"]
 
 
 def test_ejected_card_is_not_an_uninstall_but_a_reinstall_is_new(rig):
@@ -470,7 +475,9 @@ def test_reopening_right_after_optimizing_starts_the_after_side(rig, play):
     asyncio.run(go())
 
 
-def test_a_second_run_without_changes_keeps_measuring_after(rig, play):
+def test_a_second_run_without_changes_keeps_measuring_after(rig, play, monkeypatch):
+    monkeypatch.setattr(engine_module, "MAX_TUNES", 0)
+
     async def go():
         await play.session(25)
         await play.session(20)

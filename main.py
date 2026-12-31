@@ -114,6 +114,9 @@ class Plugin:
         queued = await self.engine.enqueue(str(appid), "manual")
         return {"ok": queued, "message": "Queued" if queued else "Already queued, or not installed"}
 
+    async def optimize_games(self, appids: list[str]) -> dict:
+        return await self.engine.pick([str(appid) for appid in appids])
+
     async def menu_start(self, appid: str) -> dict:
         return await self.engine.menu_start(str(appid))
 

@@ -15,6 +15,7 @@ export type Status =
   | "needs_key"
   | "skipped"
   | "error"
+  | "postponed"
   | "uninstalled";
 
 export interface StackItem {
@@ -59,6 +60,10 @@ export interface GameRecord {
   /** The last time the AI used the game's own menu. */
   menu?: { running?: boolean; message?: string; changes?: Pick<Change, "key" | "old" | "new">[]; left?: string[] };
   fps?: FpsReport | null;
+  /** No site with settings or tests of this game was found. */
+  predicted?: boolean;
+  /** Result of the last play test. */
+  test?: string;
   time?: number;
   has_backup?: boolean;
   updated?: boolean;
@@ -115,6 +120,7 @@ export const phoneStop = callable<[url: string], void>("phone_stop");
 export const gameClosed = callable<[appid: string], void>("game_closed");
 export const launchFinished = callable<[appid: string], void>("launch_finished");
 export const reoptimize = callable<[appid: string], Result>("reoptimize");
+export const optimizeGames = callable<[appids: string[]], Result>("optimize_games");
 export const menuStart = callable<[appid: string], Result>("menu_start");
 export const menuStop = callable<[], void>("menu_stop");
 export const restore = callable<[appid: string], Result>("restore");

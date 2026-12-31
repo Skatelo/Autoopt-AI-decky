@@ -301,6 +301,15 @@ def detect_hardware(
     }
 
 
+def gpu_busy(sys: Path = Path("/sys")) -> int | None:
+    """How busy the graphics card is, in percent. Only AMD's driver tells without extra tools."""
+    devices = [card / "device" for card in (sys / "class/drm").glob("card*") if "-" not in card.name]
+    if any(_read(device / "vendor") == "0x10de" for device in devices):
+        return None  # the number would be that of the processor's built-in graphics
+    values = [_read(device / "gpu_busy_percent") for device in devices]
+    return max((int(value) for value in values if value.isdigit() and int(value) <= 100), default=None)
+
+
 # ---------------------------------------------------------------- config files
 
 _PLAIN_SUFFIXES = {".ini", ".cfg", ".json", ".settings", ".mxml"}
@@ -342,6 +351,21 @@ _GRAPHICS_WORDS = (
     "streaming", "particle", "postprocess", "depthoffield",
 )
 _UE_ENGINE = re.compile(r"/saved/config/[^/]+/engine\.ini$", re.I)
+# What the files of a game tell about it before it was ever started.
+_ENGINES = (
+    ("Unreal Engine", re.compile(r"-win64-shipping\.exe$|^ue4prereq", re.I)),
+    ("Unity", re.compile(r"^unityplayer\.(dll|so)$", re.I)),
+    ("Source", re.compile(r"^gameinfo\.(txt|gi)$", re.I)),
+    ("RE Engine", re.compile(r"^re_chunk_000\.pak$", re.I)),
+    ("CryEngine", re.compile(r"^crysystem\.dll$", re.I)),
+)
+_FEATURES = (
+    ("DLSS", re.compile(r"^nvngx_dlss\.dll$", re.I)),
+    ("DLSS frame generation", re.compile(r"^nvngx_dlssg\.dll$", re.I)),
+    ("DLSS ray reconstruction", re.compile(r"^nvngx_dlssd\.dll$", re.I)),
+    ("FSR", re.compile(r"^(amd_fidelityfx_|ffx_fsr).*\.dll$", re.I)),
+    ("XeSS", re.compile(r"^libxess\.dll$", re.I)),
+)
 _ANTICHEAT = re.compile(r"^(easyanticheat|eac_|eosac|battleye|beclient|beservice|start_protected_game|punkbuster)", re.I)
 
 
@@ -384,6 +408,8 @@ class Scan:
     optiscaler: list[Path] = field(default_factory=list)
     anticheat: bool = False
     played: bool = False  # the game has been started at least once
+    engine: str = ""
+    features: set[str] = field(default_factory=set)  # upscalers the game ships with
     unreadable: list[str] = field(default_factory=list)  # settings files in a format nobody can patch safely
 
 
@@ -560,15 +586,19 @@ def scan_game(game: Game, root: Path, home: Path) -> Scan:
                 result.anticheat = True
             # Unreal keeps its shipped defaults in Engine/Config; users never edit those.
             unreal_defaults = relative.lower().endswith("engine/config")
+            third_party = "thirdparty" in relative.lower().split(os.sep)  # searched for upscalers only
             here = Path(folder)
             for name in files:
                 lower = name.lower()
+                if label == "install":
+                    result.engine = result.engine or next((e for e, pattern in _ENGINES if pattern.search(name)), "")
+                    result.features |= {feature for feature, pattern in _FEATURES if pattern.search(name)}
                 if label == "install" and lower.endswith(".exe"):
                     result.exes.add(name)
                 if lower in ("optiscaler.ini", "optiscaler.dll", "optiscaler.asi"):
                     result.optiscaler.append(here / name)
                 path = here / name
-                if not _may_hold_settings(name, label):
+                if third_party or not _may_hold_settings(name, label):
                     continue
                 if unreal_defaults or is_protected(path.relative_to(base)) or not safe_target(base, path):
                     continue
@@ -577,9 +607,13 @@ def scan_game(game: Game, root: Path, home: Path) -> Scan:
                     result.unreadable.append(name)
                 if score:
                     result.configs.append(ConfigFile(label, base, str(path.relative_to(base)), score))
-            dirs[:] = [] if depth >= 10 or budget <= 0 else sorted(d for d in dirs if not _SKIP_DIRS.match(d))
+            dirs[:] = [] if depth >= 10 or budget <= 0 else sorted(
+                d for d in dirs if not _SKIP_DIRS.match(d) or (label == "install" and d.lower() == "thirdparty")
+            )
             if budget <= 0:
                 break
+    if result.optiscaler:
+        result.features.clear()  # it brings the same files along
     if result.anticheat:
         # Multiplayer integrity checks may cover the install folder, so stay out of it.
         result.configs = [config for config in result.configs if config.label != "install"]

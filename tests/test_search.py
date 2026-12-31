@@ -93,7 +93,7 @@ def test_free_fallback_without_any_key(web):
     web.routes["duckduckgo.com"] = DDG
     web.routes["protondb.com"] = {"tier": "gold", "trendingTier": "platinum", "total": 5}
     results, notes = run(search.research("Test Game", "1", "auto", {}))
-    assert [r.domain for r in results] == ["pcgamingwiki.com", "steamdeckhq.com", "protondb.com"]
+    assert [r.domain for r in results] == ["protondb.com", "pcgamingwiki.com", "steamdeckhq.com"]
     assert not any("duckduckgo" in note for note in notes)
 
 

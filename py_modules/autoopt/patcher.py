@@ -40,7 +40,7 @@ class Reject(Exception):
 PLAN_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["edits", "summary", "sources"],
+    "required": ["edits", "summary", "tested", "sources"],
     "properties": {
         "edits": {
             "type": "array",
@@ -54,6 +54,7 @@ PLAN_SCHEMA = {
             },
         },
         "summary": {"type": "string"},
+        "tested": {"type": "boolean"},
         "sources": {"type": "array", "items": {"type": "string"}},
     },
 }
@@ -75,6 +76,7 @@ def _summary(plan: dict) -> dict:
     sources = plan.get("sources")
     return {
         "summary": str(plan.get("summary") or "")[:500],
+        "tested": plan.get("tested") is True,
         "sources": [s for s in sources if isinstance(s, str)][:20] if isinstance(sources, list) else [],
     }
 
@@ -102,7 +104,7 @@ MAX_ADVICE = 25
 ADVICE_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["settings", "summary", "sources"],
+    "required": ["settings", "summary", "tested", "sources"],
     "properties": {
         "settings": {
             "type": "array",
@@ -114,6 +116,7 @@ ADVICE_SCHEMA = {
             },
         },
         "summary": {"type": "string"},
+        "tested": {"type": "boolean"},
         "sources": {"type": "array", "items": {"type": "string"}},
     },
 }
@@ -510,12 +513,13 @@ def check(name: str, old: str, new: str, context: Context) -> None:
             raise Reject("conflicts with the detected upscaler or frame generator")
     elif context.optiscaler and _UPSCALER.search(label) and not active:
         raise Reject("OptiScaler needs the game's upscaler")
+    cap = re.match(r"\s*(\d+(?:\.\d+)?)\s*(?:fps|hz)?\s*$", new, re.I)  # menus say "40 FPS"
+    if cap and _FPS_CAP.search(label) and 1 < float(cap[1]) < context.refresh_hz:
+        raise Reject("FPS cap below the display refresh rate")
     number = float(new) if _NUMBER.match(new) else None
     if number is not None:
         if label == "unity graphics quality" and _NUMBER.match(old) and number > float(old):
             raise Reject("the highest quality level of this game is unknown")
-        if _FPS_CAP.search(label) and 1 < number < context.refresh_hz:
-            raise Reject("FPS cap below the display refresh rate")
         if label.endswith("pool size") and number > context.pool_limit_mb:
             raise Reject("texture pool larger than the VRAM budget")
         if name.lower().startswith("sg.") and "resolution" not in label and not 0 <= number <= 4:
