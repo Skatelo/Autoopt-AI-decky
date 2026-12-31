@@ -133,7 +133,7 @@ def stack_rules(context: Context) -> list[str]:
             )
         else:
             rules.append("Do not switch frame generation on: it needs a high frame rate to look clean, and that is the player's choice.")
-        return rules
+        return rules + upscaler_rules(context)  # a newer version from Proton
     rules += [
         "Turn OFF motion blur, film grain, chromatic aberration and depth of field (they cause ghosting).",
         "Turn OFF in-game V-Sync; the compositor or frame generator handles pacing.",
@@ -144,10 +144,17 @@ def stack_rules(context: Context) -> list[str]:
             "clean, and some graphics power for itself."
         )
     if context.framegen_is_input:
-        rules.append("Leave in-game frame generation as it is; OptiScaler uses it as input.")
-    if context.optiscaler:
-        rules.append("Keep the game's DLSS/FSR/XeSS upscaler enabled; OptiScaler hooks into it.")
-    return rules
+        rules.append(
+            f"Leave in-game frame generation as it is; {context.framegen_is_input} takes its place and needs it. If it is on, aim for at "
+            "least 40, better 60 FPS before generated frames."
+        )
+    return rules + upscaler_rules(context)
+
+
+def upscaler_rules(context: Context) -> list[str]:
+    if not context.upscaler_is_input:
+        return []
+    return [f"Keep the game's DLSS/FSR/XeSS upscaler enabled; {context.upscaler_is_input} takes its place and needs it."]
 
 
 _TEST_ADVICE = {
@@ -212,7 +219,7 @@ def build(
     machine["vram_mb"] = hardware["vram_mb"] or "unknown, judge by the GPU name"
     if hardware.get("drivers"):
         machine["graphics_drivers"] = hardware["drivers"]
-    stack = [{k: item[k] for k in ("name", "active", "frame_gen", "upscaler")} for item in context.stack]
+    stack = [{k: item[k] for k in ("name", "uses", "active", "frame_gen", "upscaler") if item.get(k, "") != ""} for item in context.stack]
     web = []
     if native_search:
         web.append(

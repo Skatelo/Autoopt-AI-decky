@@ -16,6 +16,7 @@ import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import clarity
 from .detector import REGISTRY, ConfigFile, is_protected, registry_lines, safe_target, words
 from .store import atomic_write, load_json
 
@@ -384,25 +385,28 @@ class Context:
     @property
     def layered(self) -> bool:
         """Is a tool at work in this game? One that is only installed is no reason to change anything."""
-        return any(item["active"] and (item["frame_gen"] or item["upscaler"]) for item in self.stack)
+        return any(
+            item["active"] and (item["frame_gen"] or item["upscaler"]) and not item.get("builtin") for item in self.stack
+        )
 
     @property
     def external_framegen(self) -> bool:
-        tools = [item for item in self.stack if item["active"]]
-        layered = any(item["frame_gen"] and item["id"] not in ("optiscaler", "multiframegen") for item in tools)
-        return layered or any(item["fg_input"] == "upscaler" for item in tools)
+        return bool(clarity.adders(self.stack))
 
     @property
-    def framegen_is_input(self) -> bool:
-        """OptiScaler converts the game's own frame generation, so that must stay available."""
-        return not self.external_framegen and any(item["fg_input"] for item in self.stack if item["active"])
+    def framegen_is_input(self) -> str:
+        """The tool that takes the place of the game's own frame generation, so that must stay available."""
+        tools = [] if self.external_framegen else [item["name"] for item in self.stack if item["active"] and item["fg_input"]]
+        return tools[0] if tools else ""
 
     @property
-    def optiscaler(self) -> bool:
-        return any(item["id"] == "optiscaler" and item["active"] for item in self.stack)
+    def upscaler_is_input(self) -> str:
+        """The tool that takes the place of the game's own upscaler."""
+        return next((item["name"] for item in self.stack if item["active"] and item.get("swaps")), "")
 
 
-_FRAMEGEN = re.compile(r"frame ?gen|dlss ?g\b|dlss ?fg|fsr( ?\d)? ?fg|xe ?fg|frame ?interpolation|multi ?frame|\bafmf")
+_FRAMEGEN = re.compile(r"frame ?gen|dlss ?g\b|dlss ?fg|(fsr|ffx)( ?\d)*( ?fg|.*frame ?interp)|xe ?(ss ?)?fg|frame ?(interpol|doubl|multipl)|multi ?frame|"
+    r"\bm ?fg\b|\bafmf|fluid ?motion")
 _GHOSTING = re.compile(
     r"motion ?blur|film ?grain|\bgrain(?! ?quant)|chromatic ?aberr|color ?fringe|depth ?of ?field|\bdof\b"
 )
@@ -412,7 +416,7 @@ _VSYNC = re.compile(r"\bv ?sync|vertical ?sync")
 _FPS_CAP = re.compile(
     r"(frame ?rate|\bfps|frames?) ?(limit|cap\b)|(max|limit|target|cap) ?(fps|frame ?rate)|frame ?limit"
 )
-_UPSCALER = re.compile(r"dlss|\bfsr|fidelity ?fx|xess|upscal|super ?res")
+_UPSCALER = re.compile(r"dlss|\bfsr|fidelity ?fx|xe ?ss|upscal|super ?(res|sampling)|\btsr\b|\btaau\b|\banr\b|neural ?render")
 _NEVER = re.compile(
     r"resolution ?(size )?(x|y|width|height)\b|\bres ?[xy]\b|(screen|window|display|desired) ?(width|height)|"
     r"^(width|height|resolution|screen ?resolution|set|r set res)$|full ?screen|\bwindow|monitor|adapter|"
@@ -533,15 +537,15 @@ def check(name: str, old: str, new: str, context: Context) -> None:
         if context.external_framegen and active:
             raise Reject("external frame generation is in use")
         if context.framegen_is_input and not active:
-            raise Reject("OptiScaler needs the game's frame generation")
+            raise Reject(f"{context.framegen_is_input} needs the game's frame generation")
     elif context.layered and (_GHOSTING.search(label) or _VSYNC.search(label)):
         if active:
             raise Reject("conflicts with the detected upscaler or frame generator")
     elif context.own_framegen and _BLUR.search(label):
         if active:
             raise Reject("generated frames smear motion blur")
-    elif context.optiscaler and _UPSCALER.search(label) and not active:
-        raise Reject("OptiScaler needs the game's upscaler")
+    elif context.upscaler_is_input and _UPSCALER.search(label) and not active:
+        raise Reject(f"{context.upscaler_is_input} needs the game's upscaler")
     if 0 < context.pixels < 3840 * 2160 and _ULTRA.search(words(new)):
         raise Reject("too few pixels for a clean picture below 4K")
     cap = re.match(r"\s*(\d+(?:\.\d+)?)\s*(?:fps|hz)?\s*$", new, re.I)  # menus say "40 FPS"

@@ -325,13 +325,13 @@ _OTHER_SETTINGS = re.compile(r"graphic|setting|config|option|pref", re.I)  # onl
 REGISTRY = "user.reg"
 # Files that belong to other tools. Never edited, never even offered to the AI.
 _PROTECTED_NAMES = re.compile(
-    r"^(optiscaler|nvngx|fakenvapi|helixsr|dlsstweaks|dlss-enabler|dxvk|vkd3d|vkbasalt|reshade|"
+    r"^(optiscaler|_?nvngx|fakenvapi|helixsr|dlsstweaks|dlss-enabler|dlssg_to|anr[._]|nr_fg|fsr4injector|dxvk|vkd3d|vkbasalt|reshade|"
     r"mangohud|mako|lsfg|steam_|localconfig|shortcuts|sharedconfig|libraryfolders|appmanifest|loginusers|"
     r"package|package-lock|tsconfig)",
     re.I,
 )
 _PROTECTED_PARTS = re.compile(
-    r"^(mako.*|lsfg.*|fgmod|vkbasalt|mangohud|reshade.*|optiscaler.*|easyanticheat.*|battleye|"
+    r"^(mako.*|lsfg.*|fgmod|anr|apex neural rendering.*|helixsr.*|vkbasalt|mangohud|reshade.*|optiscaler.*|easyanticheat.*|battleye|"
     r"punkbuster|vulkan|implicit_layer\.d)$",
     re.I,
 )
@@ -363,9 +363,21 @@ _FEATURES = (
     ("DLSS", re.compile(r"^nvngx_dlss\.dll$", re.I)),
     ("DLSS frame generation", re.compile(r"^nvngx_dlssg\.dll$", re.I)),
     ("DLSS ray reconstruction", re.compile(r"^nvngx_dlssd\.dll$", re.I)),
-    ("FSR", re.compile(r"^(amd_fidelityfx_|ffx_fsr).*\.dll$", re.I)),
+    ("FSR", re.compile(r"^ffx_fsr.*\.dll$", re.I)),
+    ("FSR 3.1 or newer", re.compile(r"^amd_fidelityfx_(dx12|vk|loader_dx12|upscaler_dx12)\.dll$", re.I)),
+    ("FSR frame generation", re.compile(r"^(amd_fidelityfx_framegeneration|ffx_frameinterpolation).*\.dll$", re.I)),
     ("XeSS", re.compile(r"^libxess\.dll$", re.I)),
+    ("XeSS frame generation", re.compile(r"^libxess_fg\.dll$", re.I)),
 )
+# Files that tools put next to a game to take the place of its DLSS or FSR.
+_SWAP_FILES = re.compile(
+    r"^(anr\.ini|_?nvngx\.dll|helixsr\.dll|amdxcffx64\.dll|dlssg_to_fsr3.*\.dll|dlss-enabler.*\.dll)$", re.I
+)
+# Names in OptiScaler.ini. A custom upscaler or frame generator is called there what it is called.
+_BACKENDS = {
+    "ffx": "FSR 3/4", "fsr31": "FSR 3", "fsr22": "FSR 2", "fsr21": "FSR 2", "xess": "XeSS", "dlss": "DLSS",
+    "nukems": "FSR 3 frame generation", "arturs": "DLSS Enabler", "combo": "FSR and DLSS Enabler",
+}
 _ANTICHEAT = re.compile(r"^(easyanticheat|eac_|eosac|battleye|beclient|beservice|start_protected_game|punkbuster)", re.I)
 
 
@@ -406,6 +418,7 @@ class Scan:
     configs: list[ConfigFile] = field(default_factory=list)
     exes: set[str] = field(default_factory=set)
     optiscaler: list[Path] = field(default_factory=list)
+    swaps: list[Path] = field(default_factory=list)  # files of other tools that replace the game's DLSS or FSR
     anticheat: bool = False
     played: bool = False  # the game has been started at least once
     engine: str = ""
@@ -597,6 +610,8 @@ def scan_game(game: Game, root: Path, home: Path) -> Scan:
                     result.exes.add(name)
                 if lower in ("optiscaler.ini", "optiscaler.dll", "optiscaler.asi"):
                     result.optiscaler.append(here / name)
+                if label == "install" and _SWAP_FILES.match(name):
+                    result.swaps.append(here / name)
                 path = here / name
                 if third_party or not _may_hold_settings(name, label):
                     continue
@@ -722,17 +737,80 @@ def _named(pattern: str, text: str) -> str:
     return next(filter(None, found.groups()), "") if found else ""
 
 
-def _optiscaler_framegen(files: list[Path]) -> str:
-    """The FGInput of an OptiScaler setup that generates frames, or an empty string."""
-    for path in files:
-        if path.name.lower() == "optiscaler.ini":
-            section = re.search(r"^\[FrameGen\](.*?)(?=^\[|\Z)", _read(path), re.S | re.M | re.I)
-            options = dict(re.findall(r"^\s*(\w+)\s*=\s*(\S+)", section.group(1), re.M)) if section else {}
-            options = {key.lower(): value.lower() for key, value in options.items()}
-            source = options.get("fginput", "auto")
-            if source not in ("auto", "nofg") and options.get("enabled") != "false":
-                return source
-    return ""
+def _ini(path: Path) -> dict[str, str]:
+    """The settings of a tool: "section.key" in lower case, and the value."""
+    found, section = {}, ""
+    for header, key, value in re.findall(r"^[ \t]*(?:\[([^\]\n]+)\]|(\w+)[ \t]*=([^;\r\n]*))", _read(path), re.M):
+        if header:
+            section = header.lower() + "."
+        else:
+            found[section + key.lower()] = value.strip()
+    return found
+
+
+def _optiscaler(files: list[Path]) -> tuple[str, dict]:
+    """Where OptiScaler takes the frames for its frame generation from (or an empty string), and what it works with."""
+    setups = [_ini(path) for path in files if path.name.lower() == "optiscaler.ini"]
+
+    def source(setup: dict) -> str:
+        value = setup.get("framegen.fginput", "auto").lower()
+        return "" if value in ("", "auto", "nofg") or setup.get("framegen.enabled", "").lower() == "false" else value
+
+    setup = next(filter(source, setups), setups[0] if setups else {})
+    keys = [f"upscalers.{api}upscaler" for api in ("dx12", "dx11", "vulkan")] + ["framegen.fgnvngxreplacement"] * bool(source(setup))
+    names = [value for key in keys if (value := setup.get(key, "")).lower() not in ("", "auto", "none")]
+    names = [_BACKENDS.get(re.sub(r"_(12|vk)$", "", name.lower()), name[:40]) for name in names]
+    settings = {"uses": " + ".join(dict.fromkeys(names))}
+    if source(setup) == "upscaler":
+        settings["hudfix"] = setup.get("optifg.hudfix", "").lower() == "true"
+    return source(setup), settings
+
+
+def _vulkan_layers(home: Path, options: str):
+    """Frame generators and upscalers nobody told AutoOpt about: Vulkan layers in the home folder that say what they are."""
+    for path in sorted(home.glob(".local/share/vulkan/*plicit_layer.d/*.json")):
+        try:
+            layer = json.loads(_read(path))["layer"]
+            name, about = str(layer["name"]), str(layer.get("description", ""))
+            switch = dict(layer.get("enable_environment") or {})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        text = f"{name} {about}"
+        frames = bool(re.search(r"frame.?gen|interpolat", text, re.I))
+        if re.search(r"mako|lsfg", f"{path.name} {text}", re.I) or not (frames or re.search(r"upscal|spatial.?scal", text, re.I)):
+            continue
+        # A layer that is always loaded says nothing about this game, so only the launch options count.
+        active = any(_named(re.escape(key), options) == str(value) for key, value in switch.items())
+        active |= name in re.split("[:,]", _named("VK_(?:INSTANCE_LAYERS|LOADER_LAYERS_ENABLE)", options))
+        yield name, (about or name)[:40], path.name, active, frames
+
+
+def _add_swaps(add, scan: Scan, options: str, game: Game) -> None:
+    """Tools that take the place of the game's DLSS or FSR. They get their input from it, so it has to stay on."""
+    files = {path.name.lower(): path for path in scan.swaps}
+
+    def named(*parts: str) -> bool:
+        return any(name.startswith(parts) for name in files)
+
+    def loaded(dll: str) -> bool:  # Wine prefers its own version unless told otherwise
+        return game.shortcut or bool(re.search(rf"WINEDLLOVERRIDES=.*(?<!\w){dll}\b", options))
+
+    found = "files in game folder"
+    anr = files.get("anr.ini")
+    if anr and anr.parent.name.lower() == "anr" and (anr.parent.parent / "_nvngx.dll").exists():
+        on = {task: _ini(anr).get(task, "1") != "0" for task in ("sr", "rr", "fg")}
+        add("anr", "Apex Neural Rendering", [(True, found)], loaded("_nvngx") and any(on.values()), on["fg"], on["sr"] or on["rr"],
+            "dlssg" if on["fg"] else "", {"swaps": on["sr"] or on["rr"]})
+    elif named("dlss-enabler"):
+        add("dlss-enabler", "DLSS Enabler", [(True, found)], True, True, True, "dlssg", {"swaps": True})
+    elif named("dlssg_to_fsr3"):
+        add("dlssg-to-fsr3", "DLSS to FSR 3 frame generation", [(True, found)], True, True, False, "dlssg")
+    elif named("helixsr"):
+        add("helixsr", "HelixSR", [(True, found)], True, False, True, settings={"swaps": True})
+    elif named("nvngx.dll", "_nvngx.dll"):
+        add("nvngx", "DLSS replacement", [(True, found)], True, False, True, settings={"swaps": True})
+    if named("amdxcffx64"):
+        add("fsr4", "FSR 4 files", [(True, found)], loaded("amdxc64"), False, True, settings={"swaps": True})
 
 
 def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Scan) -> list[dict]:
@@ -747,7 +825,7 @@ def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Sca
             stack.append(
                 {
                     "id": ident, "name": name, "active": bool(active), "evidence": evidence,
-                    "frame_gen": frame_gen, "upscaler": upscaler, "fg_input": fg_input, **(settings or {}),
+                    "frame_gen": bool(frame_gen), "upscaler": bool(upscaler), "fg_input": fg_input, **(settings or {}),
                 }
             )
 
@@ -769,7 +847,7 @@ def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Sca
         ), "mako-fg"),
     )
 
-    source = _optiscaler_framegen(scan.optiscaler)
+    source, uses = _optiscaler(scan.optiscaler)
     fgmod_launch = "fgmod" in options.lower()
     add(
         "optiscaler", "OptiScaler",
@@ -778,8 +856,10 @@ def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Sca
             ((home / "fgmod/fgmod").exists(), "~/fgmod/fgmod"),
             (fgmod_launch, "launch options"),
         ],
-        scan.optiscaler or fgmod_launch, bool(source), True, source,
+        scan.optiscaler or fgmod_launch, source, True, source, {**uses, "swaps": True},
     )
+    if not scan.optiscaler:  # it brings the files of the others along
+        _add_swaps(add, scan, options, game)
 
     lsfg_launch = bool(re.search(r"(^|[\s/~.])lsfg\b|\bLSFG\w*=", options))
     lsfg_config = home / ".config/lsfg-vk/conf.toml"
@@ -800,4 +880,13 @@ def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Sca
     multi = any(re.search(r"multi\s*frame\s*gen", name, re.I) for name in plugins)
     add("multiframegen", "MultiFrameGen", [(multi, "Decky plugin installed")],
         multi and (mako_launch or lsfg_launch or bool(scan.optiscaler)), True, True)
+
+    for name, about, file, active, frames in _vulkan_layers(home, options):
+        add(f"layer-{name}", about, [(True, file)], active, frames, not frames)
+
+    # Proton can give a game a newer version of the upscaler it has. That is still the game's own upscaler.
+    for kind, value in re.findall(r"(?<!\w)(?:PROTON_)?(FSR\d|DLSS|XESS)_UPGRADE=[\"']?([\w.]*)", options):
+        kind = {"DLSS": "Newer DLSS", "XESS": "Newer XeSS"}.get(kind, kind.replace("FSR", "FSR "))
+        if value not in ("", "0") and not any(item["name"] == f"{kind} (Proton)" for item in stack):
+            add(f"proton-{kind}", f"{kind} (Proton)", [(True, "launch options")], True, False, True, settings={"swaps": True, "builtin": True})
     return stack

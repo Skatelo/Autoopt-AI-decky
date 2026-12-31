@@ -1,8 +1,12 @@
 """Why a frame generator shows ghosting in this game, and what helps.
 
 A generated frame is a guess between two real ones, so it can only be as clean as they are close together. The settings
-of MAKO, LSFG-VK and OptiScaler belong to those tools and are only read here. The player gets a tip, and AutoOpt changes
-what is its own: the game's settings.
+of the tools belong to them and are only read here. The player gets a tip, and AutoOpt changes what is its own: the
+game's settings.
+
+What counts is how a tool works, not its name. Some add frames to whatever the game shows (MAKO, LSFG-VK). Others take
+the place of the game's frame generation (ANR, DLSS Enabler, mostly OptiScaler): that one has to stay on, and it is not
+a second generator.
 """
 from __future__ import annotations
 
@@ -17,23 +21,34 @@ def generators(stack: list[dict]) -> list[dict]:
     return [item for item in stack if item.get("active") and item.get("frame_gen") and item["id"] != "multiframegen"]
 
 
+def adders(stack: list[dict]) -> list[dict]:
+    """Those that add frames by themselves, on top of what the game generates."""
+    return [item for item in generators(stack) if item.get("fg_input", "") in ("", "upscaler")]
+
+
 def in_use(record: dict) -> list[str]:
     """What this game's settings have to fit to."""
     own = ["The game's frame generation"] if record.get("own_framegen") else []
-    return [item["name"] for item in record.get("stack", []) if item.get("active")] + own
+    return [item["name"] for item in record.get("stack", []) if item.get("active") and not item.get("builtin")] + own
 
 
 def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
     """Tips for the player. ``real``: the measured FPS without the generated frames. ``fitted`` in the record: what was
     in use when the game's settings were chosen."""
-    found, tools = [], generators(record.get("stack", []))
+    found, tools = [], adders(record.get("stack", []))
+    swaps = [item["name"] for item in generators(record.get("stack", [])) if item not in tools]
     if new := [name for name in in_use(record) if name not in record.get("fitted", [])]:
         found.append(f"{' and '.join(new)} came after AutoOpt chose the settings. Press Optimize Now, so that they fit together.")
-    names = [item["name"] for item in tools] + (["the game itself"] if record.get("own_framegen") else [])
+    names = [item["name"] for item in tools] + ((swaps[:1] or ["the game itself"]) if record.get("own_framegen") else [])
     if len(names) > 1 and tools:
         names = " and ".join(names)
         found.append(f"{names} both add frames to this game. Guessing from guessed frames causes strong ghosting: keep one of them.")
         return found
+    if any(item.get("hudfix") is False for item in tools):
+        found.append(
+            "OptiScaler makes its frames from the upscaler here, and HUDFix is off, so text and markers can smear. Turn HUDFix on in "
+            "OptiScaler's menu (Insert key). If the game crashes with it, turn it off again."
+        )
     if multiplier < 2 or real.seconds < MIN_SECONDS:
         return found
     name = tools[0]["name"] if tools else "the game's frame generation"

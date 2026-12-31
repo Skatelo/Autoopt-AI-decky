@@ -22,6 +22,8 @@ export interface StackItem {
   id: string;
   name: string;
   active: boolean;
+  /** The upscaler or frame generator that OptiScaler runs. */
+  uses?: string;
 }
 
 export interface Change {
@@ -55,6 +57,8 @@ export interface GameRecord {
   stack?: StackItem[];
   /** Tips against ghosting with a frame generator. */
   picture?: string[];
+  /** Frames shown per real frame, chosen by the player. 0: AutoOpt finds out. */
+  framegen?: number;
   sources?: string[];
   changes?: Change[];
   /** Settings to choose in the game's own menu, for games that cannot be edited. */
@@ -150,4 +154,5 @@ export const driverOptions = callable<[appid: string, current: string], string>(
 export const driverWritten = callable<[appid: string, current: string], void>("driver_written");
 export const menuStart = callable<[appid: string], Result>("menu_start");
 export const menuStop = callable<[], void>("menu_stop");
+export const setFramegen = callable<[appid: string, multiplier: number], Result>("set_framegen");
 export const restore = callable<[appid: string], Result>("restore");

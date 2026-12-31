@@ -369,9 +369,7 @@ class Engine:
         )
         self.hardware = await asyncio.to_thread(self._detect)
         scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
-        stack = await asyncio.to_thread(
-            detector.detect_stack, self.home, self.decky_home, self.steam, game, scan
-        )
+        stack = await asyncio.to_thread(self._stack, game, scan)
         await self._set(appid, stack=stack, engine=scan.engine, **({} if trigger == "tune" else {"picture": []}))
         width, _, height = self.hardware["resolution"].partition("x")
         context = patcher.Context(
@@ -716,12 +714,34 @@ class Engine:
                 record["capped"] = True
             await self.enqueue(appid, "tune")
 
+    def _stack(self, game: detector.Game, scan: detector.Scan) -> list[dict]:
+        """The tools at work in this game, and the one only the player knows about."""
+        stack = detector.detect_stack(self.home, self.decky_home, self.steam, game, scan)
+        multiplier = self.store.games.get(game.appid, {}).get("framegen", 0)
+        if multiplier > 1 and not clarity.generators(stack) and not _own_framegen(scan):
+            stack.append({
+                "id": "other", "name": "Another frame generator", "active": True, "evidence": ["chosen by the player"],
+                "frame_gen": True, "upscaler": False, "fg_input": "",
+            })
+        return stack
+
+    async def set_framegen(self, appid: str, multiplier: int) -> dict:
+        """The player tells how many frames are shown per real one. 0: AutoOpt finds out, 1: none are generated."""
+        record = self.store.games.get(appid)
+        if record is None or multiplier not in range(7):
+            return {"ok": False, "message": "Optimize this game first"}
+        if multiplier != record.get("framegen", 0):  # frames counted in two different ways cannot be compared
+            record.setdefault("fitted", clarity.in_use(record))
+            await self._set(appid, framegen=multiplier, fps={}, test="", **_NO_COMPARISON)
+            await self._check_picture(appid, record)
+        return {"ok": True, "message": "Saved. The next play test counts real frames this way."}
+
     async def _check_picture(self, appid: str, record: dict) -> None:
         """Tips against ghosting. Frame generators are set up in their own plugins, so look again after every session."""
         if game := self.installed.get(appid):
             old = self._multiplier(record)
             scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
-            stack = await asyncio.to_thread(detector.detect_stack, self.home, self.decky_home, self.steam, game, scan)
+            stack = await asyncio.to_thread(self._stack, game, scan)
             record.setdefault("fitted", clarity.in_use(record))  # optimized by an older version
             record.update(stack=stack, own_framegen=await asyncio.to_thread(_own_framegen, scan))
             if self._multiplier(record) != old:  # frames counted in two different ways cannot be compared
@@ -791,6 +811,8 @@ class Engine:
     @staticmethod
     def _generated(record: dict) -> bool:
         """Does a frame generator add to the measured FPS?"""
+        if chosen := record.get("framegen"):
+            return chosen > 1
         return bool(clarity.generators(record.get("stack", []))) or record.get("own_framegen", False) or any(
             _FRAME_GEN.search(change["key"]) and str(change["new"]).strip().lower() not in _OFF
             for change in record.get("changes", [])
@@ -799,12 +821,14 @@ class Engine:
     @classmethod
     def _multiplier(cls, record: dict) -> int:
         """Shown frames per real frame. 1: nothing is generated, 0: unknown."""
+        if chosen := record.get("framegen"):
+            return chosen
         if not cls._generated(record):
             return 1
         tools = clarity.generators(record.get("stack", []))
         if tools:
             alone = len(tools) == 1 and not record.get("own_framegen")
-            return tools[0].get("multiplier", 0) if alone else 0
+            return tools[0].get("multiplier", 0) if alone else 0  # one that replaces the game's leaves the number to the game
         return 2  # FSR, DLSS and XeSS double the frames unless the player asks for more
 
     @classmethod

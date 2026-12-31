@@ -5,7 +5,7 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 ## How it works
 
 1. **Trigger.** You choose games in the panel, you close a game, or a new game finishes installing and already has config files. Games that were installed before the plugin are handled the next time you close them.
-2. **Scan.** It finds the game's settings: text files of any type (recognized by their content) in the Proton prefix, the install folder, Steam's `userdata` folder and, for Linux versions, the home folder, plus graphics values in the game's own Windows registry (many Unity games). It also detects your device, CPU, graphics card, memory, display, and MAKO, OptiScaler, LSFG-VK or MultiFrameGen.
+2. **Scan.** It finds the game's settings: text files of any type (recognized by their content) in the Proton prefix, the install folder, Steam's `userdata` folder and, for Linux versions, the home folder, plus graphics values in the game's own Windows registry (many Unity games). It also detects your device, CPU, graphics card, memory, display, and the upscalers and frame generators in use ([which ones](#less-ghosting-with-upscalers-and-frame-generation)).
 3. **Research.** With a paid Gemini key, Gemini uses Google Search. Free Gemini keys and all other providers get results from SteamDeckHQ, PCGamingWiki and ProtonDB, plus TinyFish, Tavily, Brave or DuckDuckGo.
 4. **Ask.** The AI returns strict JSON edits. Every edit is checked on the device; anything unsafe is dropped.
 5. **Back up, then write.** The original is stored first. Only the changed values are replaced, so comments and formatting stay the same.
@@ -111,18 +111,30 @@ Sources: [Mesa's environment variables](https://docs.mesa3d.org/envvars.html), [
 
 ## Less ghosting with upscalers and frame generation
 
-Ghosting cannot be removed from a finished picture, but much of it has a cause that can: an upscaler that gets too few pixels, a frame generator that gets too few real frames, or effects that smear. AutoOpt works on those causes and leaves the tools alone. It reads the settings of MAKO, LSFG-VK and OptiScaler, and never writes them.
+Ghosting cannot be removed from a finished picture, but much of it has a cause that can: an upscaler that gets too few pixels, a frame generator that gets too few real frames, or effects that smear. AutoOpt works on those causes and leaves the tools alone. It reads the settings of those tools and never writes them.
+
+**Which tools.** Any upscaler and any frame generator. What counts is how it works:
+
+| How it works | Recognized | What AutoOpt does |
+|---|---|---|
+| Built into the game | DLSS, FSR 1 to 4, XeSS, TSR and others, by the names in the game's settings | Prefers the quality modes, turns motion blur off with frame generation |
+| A newer version from Proton | `PROTON_FSR4_UPGRADE`, `PROTON_DLSS_UPGRADE`, `PROTON_XESS_UPGRADE` in the launch options | Keeps the game's upscaler on |
+| Takes the place of the game's DLSS or FSR | OptiScaler and whatever upscaler runs inside it, Apex Neural Rendering (ANR), FSR4 Injector, HelixSR, DLSS Enabler, dlssg-to-fsr3 | Keeps the game's upscaler or frame generation on, because the tool needs it |
+| Adds frames or scales on top of the game | MAKO, LSFG-VK, MultiFrameGen, and other Vulkan layers in the home folder that call themselves a frame generator or upscaler | Turns the game's own frame generation off if the tool generates frames |
+| Anything else | You choose it: **Frame Generation** below the game, 2x to 6x | The same as for the row above, and real frames are counted with your number |
+
+The choice **Frame Generation** also helps if a tool is recognized but its multiplier is not known.
 
 **What it changes in the game**
 
-- With MAKO, LSFG-VK or OptiScaler in use: motion blur, film grain, chromatic aberration, depth of field and V-Sync off. With the game's own frame generation: only motion blur off. A tool that is installed but not used for the game changes nothing.
-- Only one frame generator: the game's own is turned off if MAKO, LSFG-VK or OptiScaler already generates frames.
+- With such a tool in use: motion blur, film grain, chromatic aberration, depth of field and V-Sync off. With the game's own frame generation: only motion blur off. A tool that is installed but not used for the game changes nothing.
+- Only one frame generator: the game's own is turned off if a tool adds frames on top, and stays on if the tool takes its place.
 - The AI prefers the upscaler's Quality and Balanced modes and lowers expensive effects first. Ultra Performance is refused below 4K. It is told to keep temporal anti-aliasing and motion vectors, which upscalers need, and to sharpen only once.
 - **More real frames.** With 2x frame generation, 60 FPS on screen are 30 real ones. AutoOpt reads the multiplier, counts the real frames in the play test, and lowers settings until about 40 are real, or as many as the screen has room for (30 at 2x on a 60 Hz screen). Intel's guide for its frame generation names 40 as the minimum and 60 as better. Spare speed is not turned into heavier graphics here.
 
-**What it tells you.** After a session, the game shows **Cleaner picture** with a tip if there is a reason: two frame generators at once, too few real frames, 3x or more where 2x would be cleaner, a low Flow Scale or a performance mode although the game runs well, or a tool that was added after the game was optimized. You change those in the tool's own plugin.
+**What it tells you.** After a session, the game shows **Cleaner picture** with a tip if there is a reason: two frame generators at once, too few real frames, 3x or more where 2x would be cleaner, a low Flow Scale or a performance mode although the game runs well, a tool that was added after the game was optimized, or OptiScaler making frames from the upscaler without HUDFix, which smears text. You change those in the tool's own plugin.
 
-Limits: AutoOpt cannot see ghosting, it only knows its usual causes. The game's own frame generation is assumed to be 2x. If the number of real frames is unknown (Adaptive or Partitioned mode, different profiles for battery and charger, OptiScaler's frame generation, two generators), the session is not judged.
+Limits: AutoOpt cannot see ghosting, it only knows its usual causes. The game's own frame generation is assumed to be 2x unless you choose something else. FSR 4 and ANR need a graphics card that can run them; AutoOpt does not install or switch on either. If the number of real frames is unknown (Adaptive or Partitioned mode, different profiles for battery and charger, OptiScaler's or ANR's frame generation, two generators), the session is not judged until you choose the number.
 
 ## Hidden cores
 
@@ -152,7 +164,7 @@ If a game was optimized before it was measured, press **Restore Original Backup*
 - A comparison needs 2 measured minutes on each side. The first minute of a session and pauses over one second (loading, sleep) are left out. At most 30 minutes per side are kept.
 - Different places in a game run at different speeds, so play the same part. Only a change of 10% or more in average FPS counts as better or worse. The 1% low is shown but does not decide, because it varies a lot between sessions.
 - A frame limit or the display's refresh rate hides improvements. The panel says so when a side was held at one speed.
-- Frames added by a frame generator (MAKO, LSFG-VK, OptiScaler or the game's own) are counted, because they are shown. The panel mentions it.
+- Frames added by a frame generator (a tool or the game's own) are counted, because they are shown. The panel mentions it.
 - Tested with gamescope 3.17.4 on a virtual screen, using its older frame timing mode. The timing mode that gamescope 3.16.22 and newer use by default needs a real display and is not tested yet.
 - The numbers come from gamescope, the SteamOS compositor. This needs Game Mode and gamescope 3.16.15 or newer. Measuring uses about 1 to 2% of one CPU core.
 
@@ -208,14 +220,14 @@ These are each provider's everyday models, not the most expensive ones. If the l
 These are enforced in code, whatever the AI answers:
 
 - In launch options, only adds or removes the driver options listed above.
-- Never edits Steam files, `OptiScaler.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored.
+- Never edits Steam files, `OptiScaler.ini`, `anr.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored.
 - Never writes while the game or its Wine process is running. If one file fails, all files of that game are rolled back.
 - Never touches the install folder of a game with anti-cheat.
 - Never changes resolution, window mode, language, controls, audio or account settings.
 - In the Windows registry, only graphics values of the game itself can be seen or changed. Many games keep progress there too, so a restore resets only the graphics values.
 - If several games share one Windows folder, its registry is left alone and only folders named after the game are searched.
 - New settings are added only to Unreal's per-user `Engine.ini`, and only from a short list of numeric console variables.
-- When an upscaler or frame generator is in use for the game: motion blur, film grain, chromatic aberration, depth of field and V-Sync are turned off, and in-game frame generation is turned off if an external one is present. If OptiScaler uses the game's own frame generation as its input, that stays available.
+- When an upscaler or frame generator is in use for the game: motion blur, film grain, chromatic aberration, depth of field and V-Sync are turned off, and in-game frame generation is turned off if an external one is present. If a tool takes the place of the game's own upscaler or frame generation, that stays on.
 - No FPS cap below your display's refresh rate.
 - In a game's menu: starts only when you press the button, and never in a game with known anti-cheat files. It never activates items named like a store, purchase, new game, delete, reset, quit, account or online play. It confirms or changes an item only after a picture showed that this item is highlighted. These checks rely on the AI reading the picture correctly, so stay nearby.
 

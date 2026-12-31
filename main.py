@@ -137,5 +137,8 @@ class Plugin:
     async def menu_stop(self) -> None:
         await self.engine.menu_stop()
 
+    async def set_framegen(self, appid: str, multiplier: int) -> dict:
+        return await self.engine.set_framegen(str(appid), int(multiplier))
+
     async def restore(self, appid: str) -> dict:
         return await self.engine.restore(str(appid))

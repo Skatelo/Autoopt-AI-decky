@@ -36,6 +36,7 @@ import {
   reoptimize,
   restore,
   saveKeys,
+  setFramegen,
   setToggle,
   testConnection,
 } from "./api";
@@ -77,6 +78,12 @@ const STATUS: Record<Status, { text: string; color: string }> = {
   postponed: { text: "Waiting for the AI provider", color: "#e5b143" },
   uninstalled: { text: "Not installed", color: "#8b929a" },
 };
+
+const FRAMEGEN = [
+  { data: 0, label: "Detect automatically" },
+  { data: 1, label: "Off" },
+  ...[2, 3, 4, 5, 6].map((times) => ({ data: times, label: `On, ${times}x` })),
+];
 
 const isActive = (status?: Status) => status === "queued" || status === "working" || status === "waiting";
 
@@ -176,7 +183,7 @@ function GameCard({ game, usable, measuring, problem }: { game: GameRecord; usab
         {!!game.stack?.length && (
           <div style={{ marginTop: 4 }}>
             {game.stack.map((item) => (
-              <Badge key={item.id} text={item.name} active={item.active} />
+              <Badge key={item.id} text={item.uses ? `${item.name}: ${item.uses}` : item.name} active={item.active} />
             ))}
           </div>
         )}
@@ -632,6 +639,18 @@ function Content() {
                 {game.status === "optimized" ? "Re-Optimize Now" : "Optimize Now"}
               </ButtonItem>
             </PanelSectionRow>
+            {game.status !== "new" && (
+              <PanelSectionRow>
+                <DropdownItem
+                  layout="below"
+                  label="Frame Generation"
+                  description="Only change this if AutoOpt does not recognize your tool."
+                  rgOptions={FRAMEGEN}
+                  selectedOption={game.framegen ?? 0}
+                  onChange={(option) => act(setFramegen(game.appid, option.data))}
+                />
+              </PanelSectionRow>
+            )}
             <PanelSectionRow>
               <ButtonItem
                 layout="below"

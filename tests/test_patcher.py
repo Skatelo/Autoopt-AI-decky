@@ -9,7 +9,7 @@ from autoopt import detector, patcher
 from autoopt.patcher import Context, PatchError, PlanError, patch_text
 
 MAKO = {"id": "mako", "active": True, "frame_gen": True, "upscaler": True, "fg_input": ""}
-OPTI = {"id": "optiscaler", "active": True, "frame_gen": False, "upscaler": True, "fg_input": ""}
+OPTI = {"id": "optiscaler", "name": "OptiScaler", "active": True, "frame_gen": False, "upscaler": True, "fg_input": "", "swaps": True}
 
 
 def edit(key, value, section="", file="f"):
