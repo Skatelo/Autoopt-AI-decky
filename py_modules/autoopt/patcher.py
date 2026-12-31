@@ -19,6 +19,7 @@ from .detector import ConfigFile, is_protected, safe_target
 from .store import atomic_write, load_json
 
 MAX_EDITS = 80
+MAX_XML_DEPTH = 40
 
 
 class PlanError(ValueError):
@@ -114,6 +115,11 @@ def decode(data: bytes) -> tuple[str, str, bytes]:
                 return data[len(bom):].decode(encoding), encoding, bom
             except UnicodeDecodeError:
                 raise PatchError("damaged text encoding") from None
+    if data.startswith(b"<\0"):  # Elden Ring writes UTF-16 XML without a byte order mark
+        try:
+            return data.decode("utf-16-le"), "utf-16-le", b""
+        except UnicodeDecodeError:
+            raise PatchError("damaged text encoding") from None
     if b"\0" in data:
         raise PatchError("not a text file")
     try:
@@ -199,14 +205,81 @@ def _json_entries(text: str) -> list[Entry]:
     return entries
 
 
+_XML_TOKEN = re.compile(
+    r"<!--.*?-->|<\?.*?\?>|"
+    r"<(?P<close>/?)(?P<tag>[A-Za-z_][\w:.\-]*)"
+    r"(?P<attributes>(?:\s+[\w:.\-]+\s*=\s*(?:\"[^\"<]*\"|'[^'<]*'))*)\s*(?P<empty>/?)>",
+    re.S,
+)
+_XML_ATTRIBUTE = re.compile(r"([\w:.\-]+)\s*=\s*([\"'])(.*?)\2", re.S)
+
+
+def _xml_entries(text: str) -> list[Entry]:
+    """List every value with its exact position. Handles the three common layouts:
+    ``<Shadow>HIGH</Shadow>``, ``<Shadow value="2"/>`` and ``<Property name="Shadow" value="2"/>``.
+    Doctypes, CDATA and anything malformed are refused."""
+    entries: list[Entry] = []
+    # path, tag, label, start of the content, has child elements, how often each child tag appeared, first own entry
+    stack: list[list] = [["", "", "", 0, True, {}, 0]]
+    position = 0
+    while (start := text.find("<", position)) >= 0:
+        if len(stack) == 1 and text[position:start].strip("\ufeff \t\r\n"):
+            raise PatchError("not standard XML")
+        token = _XML_TOKEN.match(text, start)
+        if not token:
+            raise PatchError("not standard XML")
+        position, tag = token.end(), token["tag"]
+        if not tag:
+            continue
+        if token["close"]:
+            path, opened, label, content, has_children, _, first = stack.pop()
+            if not stack or opened != tag or token["attributes"] or token["empty"]:
+                raise PatchError("not standard XML")
+            raw = text[content:start]
+            if not has_children and raw.strip() and "<" not in raw:
+                value, key = raw.strip(), label or tag
+                offset = content + raw.index(value)
+                entries.append(Entry(stack[-1][0], key, value, offset, offset + len(value), "text", key))
+            # Larian: <attribute id="MapKey" value="ShadowQuality"/> names its neighbour <attribute id="Value" .../>
+            own = [entry for entry in entries[first:] if entry.section == path]
+            about = next((entry.value for entry in own if entry.key == "MapKey"), "")
+            for entry in own if about else ():
+                if entry.key == "Value":
+                    entry.name = f"{about} Value"
+            continue
+        parent = stack[-1]
+        parent[4] = True
+        count = parent[5][tag] = parent[5].get(tag, 0) + 1
+        path = f"{parent[0]}/{tag}" + (f"[{count}]" if count > 1 else "")
+        base = token.start("attributes")
+        attributes = [
+            (match[1], match[3], base + match.start(3)) for match in _XML_ATTRIBUTE.finditer(token["attributes"])
+        ]
+        label = next((value for name, value, _ in attributes if name.lower() in ("name", "id", "key")), "")
+        values = [item for item in attributes if item[0].lower() in ("value", "val")]
+        for name, value, offset in values or attributes:
+            section, key = (parent[0], label or tag) if values else (path, name)
+            entries.append(Entry(section, key, value, offset, offset + len(value), "text", key))
+        if not token["empty"]:
+            if len(stack) > MAX_XML_DEPTH:  # every level stores its path, so this also bounds memory
+                raise PatchError("XML is nested too deeply")
+            stack.append([path, tag, label, position, False, {}, len(entries)])
+    if len(stack) != 1 or not entries or text[position:].strip("\0 \t\r\n"):
+        raise PatchError("not standard XML")
+    return sorted(entries, key=lambda entry: entry.start)
+
+
 def read_entries(text: str, filename: str) -> list[Entry]:
-    if filename.lower().endswith(".json") or text.lstrip()[:1] == "{":
+    suffix, first = Path(filename).suffix.lower(), text.lstrip("\ufeff \t\r\n")[:1]
+    if suffix == ".json" or first == "{":
         try:
             json.loads(text)
             return _json_entries(text)
         except (ValueError, RecursionError):
             raise PatchError("not standard JSON") from None
-    return _ini_entries(text, filename.lower().endswith(".cfg"))
+    if first == "<" and suffix not in (".ini", ".cfg"):
+        return _xml_entries(text)
+    return _ini_entries(text, suffix in (".cfg", ".txt"))
 
 
 # ---------------------------------------------------------------- rules
@@ -251,10 +324,10 @@ _NEVER = re.compile(
     r"^(width|height|resolution|screen ?resolution|set|r set res)$|full ?screen|\bwindow|monitor|adapter|"
     r"display ?(index|id|mode)|\bdevice ?id|vendor ?id|language|locale|password|token|secret|credential|e ?mail|"
     r"(user|player|account|profile|steam|xbox|epic|gog|psn|machine|hardware|session) ?(name|id)\b|nick|"
-    r"(display|character|host|save|file|computer) ?name|^(name|id|type|label)$|preferred ?display|"
+    r"(display|character|host|save|file|computer) ?name|^(name|id|type|label|template)$|preferred ?display|"
     r"difficulty|subtitle|brightness|gamma|\bhud\b|\bui\b|\bfov\b|field ?of ?view|colou?r ?blind|vibrat|rumble|invert|"
     r"server|address|\burl\b|\bpaths?\b(?! ?trac)|director|folder|bind|\bkey\b|"
-    r"version|\bexec\b|\balias\b|\bcloud ?(save|sync)|\bvolume$|audio|sound|music|mouse|sensitiv|gamepad|"
+    r"screen ?mode|render(er)? ?backend|card ?desc|\bapi\b|config ?source|version|\bexec\b|\balias\b|\bcloud ?(save|sync)|\bvolume$|audio|sound|music|mouse|sensitiv|gamepad|"
     r"controller|\bsave|^default (value|index)|^values?/|screen ?percentage|"
     r"grain ?quant"  # dithering, often mistaken for film grain; turning it off causes colour banding
 )
@@ -264,6 +337,7 @@ _UE_SECTIONS = {
     "/script/engine.streamingsettings", "/script/engine.garbagecollectionsettings",
 }
 _UE_KEY = re.compile(r"^(r|s|gc|fx|foliage|grass|D3D12)\.[A-Za-z][\w.]*$")
+_OPAQUE = re.compile(r"(?=.*[A-Fa-f])[0-9A-Fa-f\-]{16,}")
 _NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 _PLAIN_STRING = re.compile(r"^[A-Za-z0-9][\w .+\-]{0,63}$")
 _SWITCHES = {"true": "false", "on": "off", "yes": "no", "enabled": "disabled", "enable": "disable"}
@@ -277,6 +351,8 @@ def is_private(entry: Entry) -> bool:
     """Settings that are neither edited nor sent to the AI provider."""
     if entry.section.endswith("/values"):
         return True  # the list of options a setting offers, not a setting
+    if _OPAQUE.fullmatch(entry.value.strip()):
+        return True  # an account, machine or network ID, whatever its name is
     return bool(_NEVER.search(words(entry.name)) or _NEVER.search(words(entry.key)))
 
 

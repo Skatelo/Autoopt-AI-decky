@@ -275,7 +275,13 @@ def detect_hardware(
 
 # ---------------------------------------------------------------- config files
 
-_ALLOWED_SUFFIXES = {".ini", ".cfg", ".json"}
+_PLAIN_SUFFIXES = {".ini", ".cfg", ".json", ".settings", ".mxml"}
+# Also used for save games, notes and shipped game data, so these need a telling name
+# and are only accepted in the player's own folders.
+_LOOSE_SUFFIXES = {".xml", ".lsx", ".config", ".sjson", ".txt"}
+_SETTINGS_NAME = re.compile(r"graphic|video|display|setting|config|option|pref|^attributes\.|^system\.", re.I)
+_OTHER_SETTINGS = re.compile(r"graphic|setting|config|option|pref", re.I)  # only named in a message
+_UNITY_PREFS = "prefs"  # Unity's settings file on Linux has no extension
 # Files that belong to other tools. Never edited, never even offered to the AI.
 _PROTECTED_NAMES = re.compile(
     r"^(optiscaler|nvngx|fakenvapi|helixsr|dlsstweaks|dlss-enabler|dxvk|vkd3d|vkbasalt|reshade|"
@@ -310,7 +316,7 @@ _ANTICHEAT = re.compile(r"^(easyanticheat|eac_|eosac|battleye|beclient|beservice
 def is_protected(path: Path) -> bool:
     """True for anything outside the plain-text game configs this plugin may edit."""
     return (
-        path.suffix.lower() not in _ALLOWED_SUFFIXES
+        (path.suffix.lower() not in _PLAIN_SUFFIXES | _LOOSE_SUFFIXES and path.name != _UNITY_PREFS)
         or bool(_PROTECTED_NAMES.match(path.name))
         or any(_PROTECTED_PARTS.match(part) for part in path.parts[:-1])
     )
@@ -318,7 +324,7 @@ def is_protected(path: Path) -> bool:
 
 @dataclass
 class ConfigFile:
-    label: str  # "prefix" or "install"
+    label: str  # "prefix", "install" or "home"
     root: Path
     relative: str
     score: int = 0
@@ -343,9 +349,58 @@ class Scan:
     exes: set[str] = field(default_factory=set)
     optiscaler: list[Path] = field(default_factory=list)
     anticheat: bool = False
+    played: bool = False  # the game has been started at least once
+    registry: bool = False  # it keeps graphics settings in the Windows registry
+    unreadable: list[str] = field(default_factory=list)  # settings files in a format nobody can patch safely
 
 
-def config_roots(game: Game, root: Path) -> dict[str, Path]:
+def _plain(name: str) -> str:
+    return re.sub(r"[\W_]", "", name).lower()
+
+
+def native_folders(game: Game, home: Path) -> list[Path]:
+    """Where a Linux version keeps its settings: folders in the home directory named after the game."""
+    names = {_plain(game.name), _plain(game.install_dir.name)} - {""}
+    found = []
+
+    def look(folder: Path, deeper: int) -> None:
+        try:
+            children = sorted(entry.name for entry in os.scandir(folder) if entry.is_dir(follow_symlinks=False))
+        except OSError:
+            return
+        for name in children:
+            if _plain(name) in names:
+                found.append(folder / name)
+            elif deeper and name not in ("Steam", "unity3d", "godot"):
+                look(folder / name, deeper - 1)
+
+    # Either directly or inside a folder named after the studio.
+    for base in (".config", ".config/unity3d", ".local/share", ".local/share/godot/app_userdata"):
+        look(home / base, 1)
+    return found
+
+
+_SYSTEM_KEYS = re.compile(r"^software\\\\(wine|microsoft|classes|valve|khronos|policies|wow6432node)\b", re.I)
+
+
+def registry_settings(prefix: Path) -> bool:
+    """Does the game store graphics settings in the registry? Read only."""
+    section_ok = False
+    try:
+        with open(prefix / "user.reg", encoding="utf-8", errors="replace") as file:
+            for line in file:
+                if line.startswith("["):
+                    section_ok = line[1:].lower().startswith("software\\\\") and not _SYSTEM_KEYS.match(line[1:])
+                elif section_ok and line.startswith('"'):
+                    name = _plain(line[1:].partition('"')[0])
+                    if "graphic" in name or any(word in name for word in _GRAPHICS_WORDS):
+                        return True
+    except OSError:
+        pass
+    return False
+
+
+def config_roots(game: Game, root: Path, home: Path) -> dict[str, Path]:
     """Folders that may be edited. Proton prefixes live in the game's library or the main one."""
     roots = {}
     for library in (game.library, root):
@@ -355,6 +410,7 @@ def config_roots(game: Game, root: Path) -> dict[str, Path]:
             break
     if game.install_dir.is_dir():
         roots["install"] = game.install_dir
+    roots["home"] = home  # only the folders from native_folders() are ever searched
     return roots
 
 
@@ -378,16 +434,29 @@ def _score(path: Path, label: str) -> int:
     unreal = label == "prefix" and bool(_UE_ENGINE.search(path.as_posix()))
     if hits < 3 and not unreal:
         return 0
-    return hits * 4 + (15 if _NAME_HINT.search(path.name) else 0) + (25 if label == "prefix" else 0) + 40 * unreal
+    return hits * 4 + (15 if _NAME_HINT.search(path.name) else 0) + (25 if label != "install" else 0) + 40 * unreal
 
 
-def scan_game(game: Game, root: Path) -> Scan:
-    """Walk the prefix and install folder once, collecting everything later steps need."""
+def _may_hold_settings(name: str, label: str) -> bool:
+    suffix = Path(name).suffix.lower()
+    if name == _UNITY_PREFS:
+        return label == "home"
+    return suffix not in _LOOSE_SUFFIXES or (label != "install" and bool(_SETTINGS_NAME.search(name)))
+
+
+def scan_game(game: Game, root: Path, home: Path) -> Scan:
+    """Walk the game's folders once, collecting everything later steps need."""
     result = Scan()
-    for label, base in config_roots(game, root).items():
+    roots = config_roots(game, root, home)
+    places = [(label, base, base) for label, base in roots.items() if label != "home"]
+    places += [("home", home, folder) for folder in native_folders(game, home)]
+    if "prefix" in roots:
+        result.registry = registry_settings(roots["prefix"].parents[2])
+    for label, base, top in places:
+        result.played |= label != "install"
         budget = MAX_WALK_ENTRIES
-        for folder, dirs, files in os.walk(base, followlinks=False):
-            relative = os.path.relpath(folder, base)
+        for folder, dirs, files in os.walk(top, followlinks=False):
+            relative = os.path.relpath(folder, top)
             depth = 0 if relative == "." else relative.count(os.sep) + 1
             budget -= len(dirs) + len(files)
             if label == "install" and any(_ANTICHEAT.match(name) for name in (*dirs, *files)):
@@ -402,6 +471,13 @@ def scan_game(game: Game, root: Path) -> Scan:
                 if lower in ("optiscaler.ini", "optiscaler.dll", "optiscaler.asi"):
                     result.optiscaler.append(here / name)
                 path = here / name
+                if not _may_hold_settings(name, label):
+                    continue
+                if (
+                    label != "install" and _OTHER_SETTINGS.search(name)
+                    and path.suffix.lower() not in _PLAIN_SUFFIXES | _LOOSE_SUFFIXES and name != _UNITY_PREFS
+                ):
+                    result.unreadable.append(name)
                 if unreal_defaults or is_protected(path.relative_to(base)) or not safe_target(base, path):
                     continue
                 score = _score(path, label)
@@ -412,7 +488,7 @@ def scan_game(game: Game, root: Path) -> Scan:
                 break
     if result.anticheat:
         # Multiplayer integrity checks may cover the install folder, so stay out of it.
-        result.configs = [config for config in result.configs if config.label == "prefix"]
+        result.configs = [config for config in result.configs if config.label != "install"]
     result.configs.sort(key=lambda config: (-config.score, config.id))
     del result.configs[MAX_CONFIGS:]
     return result

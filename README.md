@@ -5,7 +5,7 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 ## How it works
 
 1. **Trigger.** You close a game, or a new game finishes installing and already has config files. Each game is optimized once. Games that were installed before the plugin are handled the next time you close them.
-2. **Scan.** It finds graphics `.ini` / `.cfg` / `.json` files in the Proton prefix and the install folder, and detects your device, CPU, graphics card, memory, display, and MAKO, OptiScaler, LSFG-VK or MultiFrameGen.
+2. **Scan.** It finds the game's text settings files (`.ini`, `.cfg`, `.json`, `.xml`, `.lsx`, `.mxml`, `.settings`, `.config`, `.sjson`, `.txt`, Unity's `prefs`) in the Proton prefix, the install folder and, for Linux versions, the home folder, and detects your device, CPU, graphics card, memory, display, and MAKO, OptiScaler, LSFG-VK or MultiFrameGen.
 3. **Research.** With a paid Gemini key, Gemini uses Google Search. Free Gemini keys and all other providers get results from SteamDeckHQ, PCGamingWiki and ProtonDB, plus TinyFish, Tavily, Brave or DuckDuckGo.
 4. **Ask.** The AI returns strict JSON edits. Every edit is checked on the device; anything unsafe is dropped.
 5. **Back up, then write.** The original is stored first. Only the changed values are replaced, so comments and formatting stay the same.
@@ -86,7 +86,7 @@ These are each provider's everyday models, not the most expensive ones. If the l
 
 These are enforced in code, whatever the AI answers:
 
-- Never edits Steam files, launch options, `OptiScaler.ini`, MAKO / LSFG / Vulkan configs, or anything other than `.ini`, `.cfg` and `.json`.
+- Never edits Steam files, launch options, `OptiScaler.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored.
 - Never writes while the game is running. If one file fails, all files of that game are rolled back.
 - Never touches the install folder of a game with anti-cheat.
 - Never changes resolution, window mode, language, controls, audio or account settings.
@@ -99,7 +99,7 @@ These are enforced in code, whatever the AI answers:
 ## Limits
 
 - Steam games only, not non-Steam shortcuts.
-- Games that keep graphics settings in the registry, binary files or other formats are reported as "No graphics config found yet".
+- Games that keep graphics settings in the Windows registry (many Unity games) or in binary files cannot be edited. They show "No editable graphics settings" with the reason.
 - Named options such as `DepthOfField=High` are only turned off when the AI knows the right word for that game.
 - The plugin reports slower results but does not undo them by itself. Use **Restore Original Backup**.
 - Each game is optimized once. After docking to a different display, press **Re-Optimize Now**.

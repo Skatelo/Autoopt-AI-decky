@@ -182,7 +182,7 @@ def change(world, new: bytes):
 
 
 def roots(world):
-    return detector.config_roots(world.game(), world.steam)
+    return detector.config_roots(world.game(), world.steam, world.home)
 
 
 def test_backup_keeps_the_first_original_and_restores_it(world, tmp_path):

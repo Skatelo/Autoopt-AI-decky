@@ -79,7 +79,7 @@ class World:
         return detector.installed_games(self.steam)[APPID]
 
     def scan(self) -> detector.Scan:
-        return detector.scan_game(self.game(), self.steam)
+        return detector.scan_game(self.game(), self.steam, self.home)
 
     def stack(self) -> dict[str, dict]:
         found = detector.detect_stack(self.home, self.decky, self.steam, self.game(), self.scan())

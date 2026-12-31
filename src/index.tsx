@@ -61,7 +61,7 @@ const STATUS: Record<Status, { text: string; color: string }> = {
   waiting: { text: "Waiting for the game to close", color: "#66c0f4" },
   optimized: { text: "Optimized", color: "#59bf40" },
   restored: { text: "Original files restored", color: "#8b929a" },
-  no_config: { text: "No graphics config found yet", color: "#e5b143" },
+  no_config: { text: "No editable graphics settings", color: "#e5b143" },
   needs_key: { text: "API key needed", color: "#e5b143" },
   skipped: { text: "Not optimized", color: "#8b929a" },
   error: { text: "Not optimized", color: "#e35e5e" },

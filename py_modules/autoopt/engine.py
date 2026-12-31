@@ -251,7 +251,7 @@ class Engine:
             appid, name=game.name, library=str(game.library), status="working", message="Scanning config files"
         )
         self.hardware = await asyncio.to_thread(detector.detect_hardware)
-        scan = await asyncio.to_thread(detector.scan_game, game, self.steam)
+        scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
         stack = await asyncio.to_thread(
             detector.detect_stack, self.home, self.decky_home, self.steam, game, scan
         )
@@ -272,17 +272,18 @@ class Engine:
                 entries = patcher.read_entries(text, config.path.name)
             except (OSError, patcher.PatchError) as error:
                 self._log.info("Skipping %s: %s", config.id, error)
+                scan.unreadable.insert(0, config.path.name)
                 continue
             unreal = config.ue_engine and context.allow_new_keys
             if entries or unreal:
                 files[config.id] = (config, data, text, encoding, bom)
                 described.append(prompt.describe_file(config.id, entries, unreal))
         if not files:
-            await self._set(
-                appid,
-                status="no_config",
-                message="No graphics config yet. Play the game once; it runs when you close it.",
+            self._log.info(
+                "No config for %s: played=%s registry=%s unreadable=%s",
+                appid, scan.played, scan.registry, scan.unreadable[:5],
             )
+            await self._set(appid, status="no_config", message=self._why_nothing(scan))
             return
         if not self.settings.ready():
             await self._set(appid, status="needs_key", message="Add an AI API key to optimize this game")
@@ -372,6 +373,19 @@ class Engine:
             retry_at=0,
         )
 
+    @staticmethod
+    def _why_nothing(scan: detector.Scan) -> str:
+        if not scan.played:
+            return (
+                "Start the game once, then close it. If you already did, "
+                "its settings are stored somewhere AutoOpt does not look yet."
+            )
+        if scan.registry:
+            return "This game keeps its graphics settings in the Windows registry, which AutoOpt cannot edit yet."
+        if scan.unreadable:
+            return f"Found {scan.unreadable[0][:60]}, but AutoOpt cannot edit that format."
+        return "No settings file found. Change a graphics option in the game, close it, then press Optimize Now."
+
     async def _research(self, game: detector.Game) -> list[search.Result]:
         settings = self.settings
         await self._set(game.appid, message="Searching the web")
@@ -450,7 +464,7 @@ class Engine:
                 return {"ok": False, "message": "The game is not installed"}
             if not self.backups.files(appid):
                 return {"ok": False, "message": "There is no backup for this game"}
-            roots = await asyncio.to_thread(detector.config_roots, game, self.steam)
+            roots = await asyncio.to_thread(detector.config_roots, game, self.steam, self.home)
             restored, problems = await asyncio.to_thread(self.backups.restore, appid, roots)
             for problem in problems:
                 self._log.warning("Restore %s: %s", appid, problem)
