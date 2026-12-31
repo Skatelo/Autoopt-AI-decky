@@ -8,7 +8,7 @@ import time
 import pytest
 from conftest import APPID, UE_DIR, USER_SETTINGS
 
-from autoopt import ai_client, detector, engine as engine_module, fps, net
+from autoopt import ai_client, detector, drivers, engine as engine_module, fps, net
 from autoopt.engine import Engine
 
 KEY = "AIza-secret-1234567890"
@@ -43,6 +43,9 @@ class Rig:
         self.hardware = {"model": "deck_oled", "name": "Steam Deck OLED", "cpu": "", "gpu": "AMD Custom GPU 0932", "ram_mb": 14000, "vram_mb": 1024, "resolution": "1280x800",
                          "refresh_hz": 90, "external_display": False}
         monkeypatch.setattr(detector, "detect_hardware", lambda: self.hardware)
+        self.versions, self.system = {"AMD Vulkan driver": "26.1.2-1", "Mesa": "26.1.2-1", "Linux kernel": "7.2"}, "SteamOS 3.9.5"
+        monkeypatch.setattr(drivers, "versions", lambda: dict(self.versions))
+        monkeypatch.setattr(drivers, "system", lambda: self.system)
         self.engine = self.new_engine()
         self.engine.settings.update({"provider": "gemini", "api_key": KEY})
 

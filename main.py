@@ -119,6 +119,9 @@ class Plugin:
     async def optimize_games(self, appids: list[str]) -> dict:
         return await self.engine.pick([str(appid) for appid in appids])
 
+    async def driver_news(self) -> str:
+        return await self.engine.driver_news()
+
     async def driver_jobs(self) -> list[str]:
         return self.engine.driver_jobs()
 

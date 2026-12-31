@@ -9,7 +9,7 @@ from test_engine import GOOD, gemini, rig  # noqa: F401
 
 from autoopt import drivers, fps, patcher
 
-NVIDIA = {"gpu": "NVIDIA GeForce RTX 4070"}
+NVIDIA = {"gpu": "NVIDIA GeForce RTX 4070", "drivers": {"NVIDIA driver": "580.95.05"}}
 KEEP = "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1"
 GL = "__GL_THREADED_OPTIMIZATIONS=1"
 
@@ -78,6 +78,7 @@ def test_removal_keeps_what_the_player_added_later():
 def nvidia(rig):
     rig.engine.hardware.update(NVIDIA)
     rig.hardware.update(NVIDIA)
+    rig.versions = NVIDIA["drivers"]
     answer(rig, "nvidia_keep_shaders")
     return rig
 
@@ -105,6 +106,7 @@ def test_chosen_option_reaches_steam_and_restore_takes_it_out(nvidia):
     options = steam(nvidia, "-novid")
     assert options == f"{KEEP} %command% -novid" and nvidia.engine.driver_jobs() == []
     nvidia.engine = nvidia.new_engine()  # remembered after a restart
+    nvidia.engine.hardware = nvidia.engine._detect()
     assert nvidia.engine.driver_jobs() == []
     result = asyncio.run(nvidia.engine.restore(APPID))
     assert result["ok"] and "driver settings reset" in result["message"]
@@ -122,6 +124,7 @@ def test_crash_between_writing_and_confirming_does_not_orphan_the_option(nvidia)
     nvidia.close()
     options = nvidia.engine.driver_options(APPID, "-novid")  # Steam took it, and then everything stopped
     nvidia.engine = nvidia.new_engine()
+    nvidia.engine.hardware = nvidia.engine._detect()
     assert steam(nvidia, options) == options
     nvidia.engine.settings.driver = False
     assert steam(nvidia, options) == "-novid"

@@ -61,6 +61,8 @@ export interface GameRecord {
   driver?: { env: string; name: string; reason: string }[];
   /** What became of them in Steam: `asked` by the AI, `added` to the launch options. */
   driver_set?: { asked?: string[]; added?: string[] };
+  /** What a new graphics driver did to this game. */
+  driver_test?: string;
   /** Result of the graphics clock test. */
   clock?: { mode: "high" | "auto"; text: string } | null;
   /** The last time the AI used the game's own menu. */
@@ -90,6 +92,10 @@ export interface PluginState {
   };
   default_models: Record<Provider, string>;
   hardware: { model?: string; name?: string; gpu?: string; refresh_hz?: number };
+  /** The graphics drivers in use, and their last change. `time` is in seconds. */
+  drivers: { system?: string; versions?: Record<string, string>; change?: string; time?: number };
+  /** Driver options that do something with the current driver. */
+  driver_env: string[];
   cores: { findings: CoreFinding[] };
   games: GameRecord[];
   last: string;
@@ -136,6 +142,7 @@ export const gameClosed = callable<[appid: string], void>("game_closed");
 export const launchFinished = callable<[appid: string], void>("launch_finished");
 export const reoptimize = callable<[appid: string], Result>("reoptimize");
 export const optimizeGames = callable<[appids: string[]], Result>("optimize_games");
+export const driverNews = callable<[], string>("driver_news");
 export const driverJobs = callable<[], string[]>("driver_jobs");
 export const driverOptions = callable<[appid: string, current: string], string>("driver_options");
 export const driverWritten = callable<[appid: string, current: string], void>("driver_written");

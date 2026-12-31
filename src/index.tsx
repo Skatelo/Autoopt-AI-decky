@@ -28,6 +28,7 @@ import {
   SearchProvider,
   Status,
   UPDATE_EVENT,
+  driverNews,
   forgetKey,
   getState,
   menuStart,
@@ -136,7 +137,7 @@ function Fps({ fps, measuring, problem }: { fps?: FpsReport | null; measuring: b
   );
 }
 
-function GameCard({ game, measuring, problem }: { game: GameRecord; measuring: boolean; problem: string }) {
+function GameCard({ game, usable, measuring, problem }: { game: GameRecord; usable: string[]; measuring: boolean; problem: string }) {
   const status = STATUS[game.status];
   const changes = game.changes ?? [];
   const small = { fontSize: 12, opacity: 0.8 };
@@ -158,7 +159,9 @@ function GameCard({ game, measuring, problem }: { game: GameRecord; measuring: b
         {(game.driver ?? []).map((item) => (
           <div key={item.env} style={small}>
             Graphics driver: <b>{item.name}</b>{" "}
-            {!game.driver_set?.asked?.includes(item.env)
+            {!usable.includes(item.env)
+              ? "(off: not for the current driver, or driver tuning is off)"
+              : !game.driver_set?.asked?.includes(item.env)
               ? "(not in the launch options yet)"
               : game.driver_set.added?.includes(item.env)
                 ? "(on from the next start)"
@@ -167,6 +170,7 @@ function GameCard({ game, measuring, problem }: { game: GameRecord; measuring: b
           </div>
         ))}
         {game.clock && <div style={small}>{game.clock.text}</div>}
+        {game.driver_test && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.driver_test}</div>}
         <Fps fps={game.fps} measuring={measuring} problem={problem} />
         {game.updated && <div style={small}>The game was updated since. Re-optimize if it reset its settings.</div>}
         {!!game.stack?.length && (
@@ -446,6 +450,32 @@ function FpsOverlay() {
   );
 }
 
+/** The driver comes with the system, so this is only to look at. */
+function DriverInfo({ drivers }: { drivers: PluginState["drivers"] }) {
+  const versions = Object.entries(drivers.versions ?? {});
+  if (!versions.length) return null;
+  return (
+    <PanelSection title="Graphics Driver">
+      <PanelSectionRow>
+        <Field focusable highlightOnFocus childrenLayout="below" label={drivers.system || "This system"}>
+          <div style={{ width: "100%", textAlign: "left", fontSize: 12, overflowWrap: "anywhere", lineHeight: 1.45 }}>
+            {versions.map(([name, version]) => (
+              <div key={name}>
+                {name}: <b>{version}</b>
+              </div>
+            ))}
+            <div style={{ opacity: 0.8, marginTop: 4 }}>
+              {drivers.change
+                ? `Changed on ${new Date((drivers.time ?? 0) * 1000).toLocaleDateString()}: ${drivers.change}`
+                : "Updated together with the system. If it changes, AutoOpt measures your games again."}
+            </div>
+          </div>
+        </Field>
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
 function Content() {
   const [state, setState] = useState<PluginState>();
   const [failed, setFailed] = useState("");
@@ -536,6 +566,8 @@ function Content() {
         </PanelSectionRow>
       </PanelSection>
 
+      <DriverInfo drivers={state.drivers} />
+
       <PanelSection title="Hidden Cores">
         {(state.cores?.findings ?? []).map((finding) => (
           <PanelSectionRow key={finding.label}>
@@ -584,7 +616,7 @@ function Content() {
               />
             </PanelSectionRow>
             <PanelSectionRow>
-              <GameCard game={game} measuring={state.measuring.includes(game.appid)} problem={state.fps_problem} />
+              <GameCard game={game} usable={state.driver_env} measuring={state.measuring.includes(game.appid)} problem={state.fps_problem} />
             </PanelSectionRow>
             <PanelSectionRow>
               <ButtonItem
@@ -632,7 +664,10 @@ export default definePlugin(() => {
     if (toast) toaster.toast({ title: "AutoOpt AI", body: toast });
     syncDrivers();
   });
-  syncDrivers();
+  driverNews() // answers when the backend has looked at the drivers, so the launch options are checked after that
+    .then((news) => news && toaster.toast({ title: "AutoOpt AI", body: news }))
+    .catch((error) => console.error("[AutoOpt AI]", error))
+    .finally(syncDrivers);
   return {
     name: "AutoOpt AI",
     titleView: <div className={staticClasses.Title}>AutoOpt AI</div>,

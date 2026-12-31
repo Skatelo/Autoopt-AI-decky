@@ -271,10 +271,12 @@ class GameStore:
         # None means "first run": installed games become the baseline, not a backlog.
         self.known: set[str] | None = set(map(str, known)) if isinstance(known, list) else None
         self.last = str(saved.get("last") or "")
+        drivers = saved.get("drivers")
+        self.drivers: dict = drivers if isinstance(drivers, dict) else {}  # the graphics drivers seen at the last start
 
     def save(self) -> None:
         known = None if self.known is None else sorted(self.known)
-        data = {"games": self.games, "known": known, "last": self.last}
+        data = {"games": self.games, "known": known, "last": self.last, "drivers": self.drivers}
         atomic_write(self.path, json.dumps(data, indent=2).encode())
 
     def update(self, appid: str, **fields) -> dict:

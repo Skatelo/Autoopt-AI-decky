@@ -8,6 +8,9 @@ cache.
 
 The clock is not a matter of opinion, so it is tested: short blocks with the normal and the high
 clock take turns while the game runs.
+
+The driver itself comes with the system, so a SteamOS update can change it. ``versions`` tells which
+one is there, and the engine measures again when it is not the same any more.
 """
 from __future__ import annotations
 
@@ -42,9 +45,61 @@ OPTIONS = {
 }
 
 
+_NVIDIA = "NVIDIA driver"
+_VULKAN = {  # by kernel driver: the name to show, and the package with the Vulkan driver
+    "amdgpu": ("AMD Vulkan driver", "vulkan-radeon"),
+    "i915": ("Intel Vulkan driver", "vulkan-intel"),
+    "xe": ("Intel Vulkan driver", "vulkan-intel"),
+    "nouveau": ("NVIDIA open-source Vulkan driver", "vulkan-nouveau"),
+}
+
+
+def _package(root: Path, name: str) -> str:
+    """Version of an installed package. SteamOS keeps the list in its system image, so it always fits the running system."""
+    for place in ("usr/lib/holo/pacmandb/local", "var/lib/pacman/local"):
+        for path in sorted((root / place).glob(f"{name}-*")):
+            if found := re.fullmatch(rf"{name}-([^-]+-[^-]+)", path.name):
+                return found.group(1)
+    return ""
+
+
+def versions(root: Path = Path("/"), kernel: str = "") -> dict[str, str]:
+    """The graphics drivers in use, by name. Empty if no graphics card is visible (yet)."""
+    used = {card.resolve().name for card in (root / "sys/class/drm").glob("card*/device/driver")} & _VULKAN.keys()
+    found = {_VULKAN[driver][0]: _package(root, _VULKAN[driver][1]) for driver in sorted(used)}
+    if used:
+        files = [path for folder in ("lib", "lib64", "lib/x86_64-linux-gnu") for path in (root / "usr" / folder).glob("libgallium-*.so")]
+        found["Mesa"] = _package(root, "mesa") or (files[0].stem.partition("-")[2] if files else "")
+        # Half of these drivers is in the kernel. Its small updates are frequent and rarely touch it, so only 7.2 of 7.2.5 counts.
+        series = re.match(r"\d+\.\d+", kernel or os.uname().release)
+        found["Linux kernel"] = series.group() if series else ""
+    found[_NVIDIA] = _read(root / "sys/module/nvidia/version")
+    return {name: version for name, version in found.items() if version}
+
+
+def system(root: Path = Path("/")) -> str:
+    """For example "SteamOS 3.9.5"."""
+    release = dict(re.findall(r'^(NAME|VERSION_ID)="?([^"\n]*)', _read(root / "etc/os-release"), re.M))
+    return " ".join(filter(None, (release.get("NAME"), release.get("VERSION_ID"))))
+
+
+def compare(old: dict[str, str], new: dict[str, str]) -> str:
+    """What changed, in words."""
+    parts = []
+    for name in sorted(old.keys() | new.keys()):
+        before, now = old.get(name), new.get(name)
+        if not before:
+            parts.append(f"{name} {now} added")
+        elif not now:
+            parts.append(f"{name} {before} removed")
+        elif before != now:
+            parts.append(f"{name} {before} → {now}")
+    return ", ".join(parts)
+
+
 def available(hardware: dict, sys: Path = Path("/sys")) -> list[str]:
-    """The options that can do something on this graphics card."""
-    found = ["nvidia_keep_shaders", "nvidia_gl_threads"] if "NVIDIA" in hardware.get("gpu", "") else []
+    """The options that can do something with this graphics card and driver."""
+    found = ["nvidia_keep_shaders", "nvidia_gl_threads"] if _NVIDIA in hardware.get("drivers", {}) else []
     generations = [_read(path) for path in (sys / "class/drm").glob("card*/device/ip_discovery/die/0/GC/0/major")]
     if any(value.isdigit() and int(value) >= 11 for value in generations):  # on by default before that
         found.append("amd_ngg_culling")

@@ -94,6 +94,15 @@ They go into the game's launch options in Steam and work from the next start. Yo
 
 **Graphics clock, tested in your game (AMD, SteamOS).** If an optimized game stays below the FPS goal, AutoOpt switches between the automatic and the high graphics clock in 40-second blocks for about 11 minutes while you play, through SteamOS's own service. The high clock is kept only if it is at least 5% faster on average, wins nearly every comparison and does not stutter more. It is on only while that game runs, and it uses more battery. On a handheld the processor and graphics share one power budget, so it can also be slower; then it stays automatic. A clock you set yourself in the Performance tab is left alone.
 
+**When a SteamOS update changes the driver.** SteamOS updates replace the graphics driver together with the system. The settings of your games and the launch options are kept, but what was measured with the old driver may no longer be true. At every start, AutoOpt compares the installed driver versions with those of the last start. If one was updated, added or removed (or came back, because you went back to the previous SteamOS version):
+
+- You get a message, and the **Graphics Driver** section shows the versions in use and the last change.
+- The FPS measurements and the clock test start again. The first session after the change does not count, because the driver builds its shaders again and games stutter more than usual. The next one is measured, and the game shows the FPS before and after the driver change.
+- A game that misses its FPS goal with the new driver gets up to two new corrections, even if it had used up its three.
+- Driver options that do nothing with the new driver are taken out of the launch options, and put back if the old driver returns.
+
+Which versions it can read: AMD and Intel (Vulkan driver, Mesa, Linux kernel) and NVIDIA on SteamOS and Arch-based systems; elsewhere Mesa, the kernel and NVIDIA. Of the kernel, only a change like 7.2 to 7.3 counts. Options that a new driver invents are not used by themselves: the list above grows with updates of this plugin.
+
 Popular tips that are left out because they do nothing here: `mesa_glthread=true` (already the default for AMD) and `MESA_SHADER_CACHE_MAX_SIZE` (ignored with the single-file shader cache).
 
 Tested with a simulated Steam client and a simulated `steamosctl`, not yet on a physical device.

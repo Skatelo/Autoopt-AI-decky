@@ -186,6 +186,8 @@ def build(
     """Without files, this asks for settings to choose in the game's menu. ``notes`` are facts found on this machine."""
     machine = {k: hardware[k] for k in ("name", "cpu", "gpu", "ram_mb", "resolution", "refresh_hz", "external_display")}
     machine["vram_mb"] = hardware["vram_mb"] or "unknown, judge by the GPU name"
+    if hardware.get("drivers"):
+        machine["graphics_drivers"] = hardware["drivers"]
     stack = [{k: item[k] for k in ("name", "active", "frame_gen", "upscaler")} for item in context.stack]
     web = []
     if native_search:

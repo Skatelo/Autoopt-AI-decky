@@ -51,12 +51,24 @@ def test_wrong_search_key_is_reported(plugin, web):
 
 def test_driver_calls_from_the_ui(plugin, tmp_path):
     engine = plugin.engine
-    engine.store.update("5", name="x", driver=[{"env": "A=1", "name": "a", "reason": "r"}])
+    env = drivers.OPTIONS["nvidia_gl_threads"]["env"]
+    engine.store.update("5", name="x", driver=[{"env": env, "name": "a", "reason": "r"}])
+    assert asyncio.run(plugin.driver_jobs()) == []  # the hardware is not known yet
+    engine.hardware = {"gpu": "NVIDIA", "drivers": {"NVIDIA driver": "1"}}
     assert asyncio.run(plugin.driver_jobs()) == ["5"]
     options = asyncio.run(plugin.driver_options(5, "-novid"))  # Steam's UI has the AppID as a number
-    assert options == "A=1 %command% -novid"
+    assert options == f"{env} %command% -novid"
     asyncio.run(plugin.driver_written(5, options))
     assert asyncio.run(plugin.driver_jobs()) == []
+    engine.hardware = {}  # after a restart, before the drivers were looked up: do not take the option out
+    assert asyncio.run(plugin.driver_jobs()) == []
+
+
+def test_driver_news_reach_the_ui_once(plugin):
+    plugin.engine.store.drivers = {"change": "Mesa 1 → 2", "told": False}
+    plugin.engine._drivers_checked.set()
+    assert "Mesa 1 → 2" in asyncio.run(plugin.driver_news())
+    assert asyncio.run(plugin.driver_news()) == ""
 
 
 def test_switching_driver_tuning_off_is_saved_and_lowers_the_clock(plugin, tmp_path):
