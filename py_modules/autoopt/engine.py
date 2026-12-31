@@ -26,6 +26,7 @@ _FRAME_GEN = re.compile(r"frame_?gen|dlssg|fsr3?_?fg", re.I)
 _OFF = {"0", "false", "off", "no", "none", ""}
 # Other settings make the comparison of the old and the new graphics driver pointless.
 _NO_COMPARISON = {"old_driver": None, "driver_test": ""}
+AUTO, ON, OFF, LABEL = range(4)  # the player's choice for the upscaler upgrade
 _NEW_DRIVER = "The graphics driver changed. The next session warms it up, the one after that is measured again."
 
 
@@ -191,10 +192,13 @@ class Engine:
     async def game_closed(self, appid: str) -> None:
         wait = self._waiting.pop(appid, None)
         self.store.games.get(appid, {}).pop("attempts", None)
+        if appid not in self._meters:  # closed so fast that it was never seen running
+            await self._check_start(appid)
         await self.enqueue(appid, "tune" if wait and wait["trigger"] == "tune" else "close")
 
     def launch_finished(self, appid: str) -> None:
         """Steam finished *starting* the game. Wait for the process, then for its exit."""
+        self._mark_start(appid)
         if appid not in self._queued and self._wanted(appid, "close"):
             self._waiting.setdefault(appid, {"since": time.monotonic(), "seen": False, "trigger": "close"})
 
@@ -249,7 +253,8 @@ class Engine:
             if self._missing[appid] >= 2 and record.get("status") != "uninstalled":
                 self.store.known.discard(appid)
                 record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], menu={}, ran=False,
-                              picked=False, tunes=0, test="", predicted=False, driver=[], clock=None, warmup=False, picture=[], **_NO_COMPARISON)
+                              picked=False, tunes=0, test="", predicted=False, driver=[], clock=None, warmup=False, picture=[],
+                              upgrade={}, upgrade_choice=AUTO, upgradable="", **_NO_COMPARISON)
                 self.store.save()
 
     async def keys_changed(self) -> None:
@@ -370,7 +375,7 @@ class Engine:
         self.hardware = await asyncio.to_thread(self._detect)
         scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
         stack = await asyncio.to_thread(self._stack, game, scan)
-        await self._set(appid, stack=stack, engine=scan.engine, **({} if trigger == "tune" else {"picture": []}))
+        await self._set(appid, stack=stack, engine=scan.engine, upgradable=self._upgradable(game, scan, stack), **({} if trigger == "tune" else {"picture": []}))
         width, _, height = self.hardware["resolution"].partition("x")
         context = patcher.Context(
             pixels=int(width) * int(height) if width.isdigit() and height.isdigit() else 0,
@@ -456,6 +461,8 @@ class Engine:
         else:
             toast = f"Auto-Optimized {game.name} (Max Visuals + FPS)" if applied else f"{game.name} is already optimal"
             record["test"], record["capped"], record["clock"] = "", False, None
+            if (record.get("upgrade") or {}).get("mode") not in ("kept", "chosen"):
+                record["upgrade"] = {}  # with other settings, it gets another chance
         await self._set(
             appid,
             toast=toast,
@@ -693,6 +700,8 @@ class Engine:
             return  # the last correction is not in the game's menu yet, so this says nothing new
         meter, (wanted, top) = self._meter(record).real(multiplier), fps.goal(self.hardware, multiplier)
         verdict, tunes = fps.judge(meter, wanted, top), record.get("tunes", 0)
+        if verdict and await self._try_upgrade(appid, record, meter, wanted, verdict):
+            return
         if multiplier > 1 and verdict == "fast":
             verdict = "good"  # spare speed belongs to the frame generator
         if not verdict or multiplier > 1 and verdict == "capped":
@@ -743,6 +752,7 @@ class Engine:
             scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
             stack = await asyncio.to_thread(self._stack, game, scan)
             record.setdefault("fitted", clarity.in_use(record))  # optimized by an older version
+            record["upgradable"] = self._upgradable(game, scan, stack)
             record.update(stack=stack, own_framegen=await asyncio.to_thread(_own_framegen, scan))
             if self._multiplier(record) != old:  # frames counted in two different ways cannot be compared
                 record.update(fps={}, test="", **_NO_COMPARISON)
@@ -757,6 +767,7 @@ class Engine:
         running = await asyncio.to_thread(detector.running_games)
         for appid in self._meters.keys() - running:
             await self._stop_measuring(appid)
+            await self._check_start(appid)
             await self._after_play(appid)
         load = await asyncio.to_thread(detector.gpu_busy) if self._meters else None
         for _, meter, _ in self._meters.values():
@@ -773,6 +784,7 @@ class Engine:
             meter = drivers.SplitMeter()
             task = asyncio.create_task(fps.measure(appid, meter, fps.MAX_SECONDS - done))
             self._meters[appid] = task, meter, phase
+            self._mark_start(appid)
 
     async def _stop_measuring(self, appid: str) -> None:
         if appid not in self._meters:
@@ -788,6 +800,9 @@ class Engine:
             self._log.info("FPS of %s not measured: %s", appid, problem)
         elif isinstance(problem, Exception):
             self._log.warning("FPS of %s not measured: %r", appid, problem)
+        upgrade = self.store.games.get(appid, {}).get("upgrade")
+        if upgrade and upgrade.get("started") and (meter.frames or isinstance(problem, Exception)):
+            upgrade["seen"] = True  # it got past its start, or that cannot be told here
         if not meter.frames:
             return
         self._fps_problem = ""
@@ -862,6 +877,8 @@ class Engine:
         if meter.seconds >= fps.MIN_SECONDS:
             record["old_driver"] = {"average": meter.average, "high": self._high(record), "tuned": self._tuned(record)}
         # The FPS before optimizing go too: next to the new ones, they would credit the driver's part to the settings.
+        if record.get("upgrade"):
+            record["upgrade"].pop("fps", None)
         record.update(fps={}, clock=None, warmup=True, driver_test=_NEW_DRIVER, tunes=min(record.get("tunes", 0), MAX_TUNES - 2))
 
     def _compare_drivers(self, record: dict, meter: fps.Meter) -> dict:
@@ -902,15 +919,15 @@ class Engine:
 
     @classmethod
     def _driver_changed(cls, record: dict) -> bool:
-        return bool(record.get("driver")) or cls._high(record)
+        return bool(record.get("driver")) or cls._high(record) or cls._upgraded(record)
 
     def _usable(self) -> set[str]:
         """Options the current driver knows. The others wait in the record, in case that driver comes back."""
         return {drivers.OPTIONS[name]["env"] for name in drivers.available(self.hardware)} if self.settings.driver else set()
 
     def _driver_env(self, appid: str) -> list[str]:
-        usable = self._usable()
-        return [item["env"] for item in self.store.games[appid].get("driver") or [] if item["env"] in usable]
+        usable, record = self._usable(), self.store.games[appid]
+        return [item["env"] for item in record.get("driver") or [] if item["env"] in usable] + self._upgrade_env(record)
 
     def driver_jobs(self) -> list[str]:
         """Games whose launch options in Steam do not match the choice yet."""
@@ -948,6 +965,113 @@ class Engine:
         skipped = len(state["asked"]) - len(state["added"])
         self._log.info("Launch options of %s: %d driver options set, %d left to the player", appid, len(state["added"]), skipped)
         await self._set(appid, driver_set=state)
+
+    # ------------------------------------------------------------ upscaler upgrade
+
+    def _upgradable(self, game: detector.Game, scan: detector.Scan, stack: list[dict]) -> str:
+        if game.shortcut:  # its launch options are not ours to change
+            return ""
+        return drivers.upgrade_for(scan.features, scan.anticheat, stack, drivers.upgrades(self.hardware))
+
+    @staticmethod
+    def _upgraded(record: dict) -> bool:
+        choice = record.get("upgrade_choice", AUTO)
+        return choice in (ON, LABEL) or choice == AUTO and (record.get("upgrade") or {}).get("mode") in ("new", "kept")
+
+    def _upgrade_env(self, record: dict) -> list[str]:
+        kind, game = record.get("upgradable"), self.installed.get(record["appid"])
+        if not kind or not self.settings.driver or not self._upgraded(record) or not game or game.shortcut:
+            return []
+        if kind not in drivers.upgrades(self.hardware):
+            return []
+        upgrade = drivers.UPGRADES[kind]
+        return upgrade["env"] + (upgrade["label"] if record.get("upgrade_choice") == LABEL else [])
+
+    def _mark_start(self, appid: str) -> None:
+        """Only a session that started with the upgrade says something about it."""
+        record = self.store.games.get(appid, {})
+        if record.get("upgrade") and set((record.get("driver_set") or {}).get("added", [])) & set(self._upgrade_env(record)):
+            record["upgrade"]["started"] = True
+
+    async def _check_start(self, appid: str) -> None:
+        """A game that closes before any gameplay may not start with the upgrade. Better without it than not at all."""
+        record = self.store.games.get(appid, {})
+        upgrade = record.get("upgrade") or {}
+        if not upgrade.get("started") or upgrade.get("seen"):
+            return
+        text = "Switched off: the game closed right after its start. If you closed it yourself, choose On to try again."
+        self._log.info("Upscaler upgrade of %s switched off: no gameplay seen", appid)
+        await self._set(
+            appid, toast=f"{record.get('name', appid)}: the newer upscaler was switched off, because the game closed right after its start",
+            upgrade_choice=AUTO, upgrade={"mode": "off", "text": text}, fps=upgrade.get("fps", record.get("fps", {})),
+        )
+
+    async def _try_upgrade(self, appid: str, record: dict, meter: fps.Meter, wanted: int, verdict: str) -> bool:
+        """After a play test: try the newer upscaler if there is speed to spare, or judge it. True: measure again first."""
+        upgrade, kind = record.get("upgrade") or {}, record.get("upgradable")
+        if not kind or record.get("upgrade_choice", AUTO) != AUTO or record.get("rolled_back"):
+            return False
+        name, menu = drivers.UPGRADES[kind]["name"], drivers.UPGRADES[kind]["menu"]
+        if not upgrade:
+            room = meter.average * (1 - drivers.UPGRADE_COST) >= wanted
+            if meter.average >= 0.9 * wanted and meter.load is not None and meter.load <= fps.IDLE:
+                room = True  # the screen or the processor holds the FPS, and the graphics card has time left
+            if not room or not self._allowed(record):
+                return False
+            trial = {"mode": "new", "was": meter.average, "fps": record.get("fps", {})}
+            trial["text"] = f"{name} is on for a cleaner picture, and is measured in the next session. Choose {menu} in the game's menu."
+            record["upgrade"] = trial
+            if not self._upgrade_env(record):  # driver tuning is off
+                record["upgrade"] = {}
+                return False
+            self._log.info("Trying %s in %s", name, appid)
+            await self._set(
+                appid, toast=f"{record.get('name', appid)}: {name} is on for the next session",
+                fps={"before": trial["fps"].get("before")}, **_NO_COMPARISON,
+            )
+            return True
+        if upgrade["mode"] != "new":
+            return False
+        state, env = record.get("driver_set") or {}, set(drivers.UPGRADES[kind]["env"])
+        if env & set(state.get("asked", [])) and not env & set(state.get("added", [])):
+            await self._set(appid, upgrade={"mode": "off", "text": "Your own launch options decide about the newer upscaler."})
+            return False
+        if not upgrade.get("started"):  # Steam did not have it yet in this session
+            await self._set(appid, fps={"before": record.get("fps", {}).get("before")})
+            return True
+        result = f"{upgrade['was']:.0f} FPS before, {meter.average:.0f} with it"
+        if verdict in ("slow", "cpu"):
+            self._log.info("%s in %s costs too much: %s", name, appid, result)
+            await self._set(
+                appid, toast=f"{record.get('name', appid)}: {name} cost too much speed and is off again",
+                upgrade={"mode": "off", "text": f"{name} is off, because it cost too much speed: {result}."},
+                fps=upgrade.get("fps", {}), **_NO_COMPARISON,
+            )
+            return True
+        await self._set(appid, upgrade={"mode": "kept", "seen": True, "text": f"{name} is on: {result}. It works while {menu} is chosen in the game's menu."})
+        return False
+
+    async def set_upgrade(self, appid: str, choice: int) -> dict:
+        """The player decides about the newer upscaler: AUTO, ON, OFF, or LABEL (on, and it shows its version)."""
+        record = self.store.games.get(appid)
+        if record is None or choice not in range(4):
+            return {"ok": False, "message": "Optimize this game first"}
+        if choice in (ON, LABEL) and not record.get("upgradable"):
+            return {"ok": False, "message": "This game has no upscaler that can be upgraded"}
+        if choice in (ON, LABEL) and not self.settings.driver:
+            return {"ok": False, "message": "Switch on Tune Graphics Driver first"}
+        old = record.get("upgrade_choice", AUTO)
+        if choice == old:
+            return {"ok": True, "message": "Saved."}
+        upgrade = {}
+        if choice in (ON, LABEL):
+            kind = drivers.UPGRADES[record["upgradable"]]
+            upgrade = {"mode": "chosen", "text": f"{kind['name']} is on because you chose it. It works while {kind['menu']} is chosen in the game's menu."}
+        same = {old, choice} == {ON, LABEL}  # only the label comes or goes, so the FPS still count
+        await self._set(
+            appid, upgrade_choice=choice, upgrade=upgrade, **({} if same else {"fps": {}, "test": "", **_NO_COMPARISON}),
+        )
+        return {"ok": True, "message": "Saved. It takes effect the next time you start the game."}
 
     async def release_clock(self) -> None:
         """Back to automatic, unless someone else changed it in the meantime."""
@@ -1043,7 +1167,7 @@ class Engine:
                 self._log.warning("Restore %s: %s", appid, problem)
             self._waiting.pop(appid, None)
             self.store.games.setdefault(appid, {"appid": appid})["rolled_back"] = True  # only a manual run may undo this
-            self.store.games[appid].update(driver=[], clock=None, **_NO_COMPARISON)
+            self.store.games[appid].update(driver=[], clock=None, upgrade={}, upgrade_choice=AUTO, **_NO_COMPARISON)
             if problems:
                 message = f"Restored {len(restored)} files, {len(problems)} failed. {problems[0]}"
                 await self._set(appid, status="error", message=message, retry_at=0)
@@ -1073,6 +1197,8 @@ class Engine:
                     "name": game.name if game else record.get("name", appid),
                     "status": record.get("status", "new"),
                     "has_backup": bool(record and (self._driver_changed(record) or self.backups.files(appid))),
+                    # Say that it is on only if it is.
+                    "upgrade": {} if self._upgraded(record) and not (game and self._upgrade_env(record)) else record.get("upgrade") or {},
                     "updated": bool(game and record.get("buildid") and record["buildid"] != game.buildid),
                 }
             )

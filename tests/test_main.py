@@ -74,6 +74,12 @@ def test_the_frame_generation_choice_of_the_ui_is_kept(plugin):
     assert not asyncio.run(plugin.set_framegen(5, 9))["ok"] and engine.store.games["5"]["framegen"] == 3
 
 
+def test_the_choice_of_the_upscaler_reaches_the_engine(plugin):
+    plugin.engine.store.update("5", name="x", status="optimized", upgradable="fsr4")
+    assert asyncio.run(plugin.set_upgrade(5, 2))["ok"] and plugin.engine.store.games["5"]["upgrade_choice"] == 2
+    assert not asyncio.run(plugin.set_upgrade(5, 7))["ok"]
+
+
 def test_driver_news_reach_the_ui_once(plugin):
     plugin.engine.store.drivers = {"change": "Mesa 1 → 2", "told": False}
     plugin.engine._drivers_checked.set()

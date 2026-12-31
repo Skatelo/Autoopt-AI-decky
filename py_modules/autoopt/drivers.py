@@ -44,6 +44,30 @@ OPTIONS = {
     },
 }
 
+# The newer model of an upscaler the game already has. It ghosts less and costs more, so it is measured like the clock.
+# Proton versions differ in the name they read: Valve's knows FSR4_UPGRADE, GE and CachyOS download the file for PROTON_FSR4_UPGRADE.
+UPGRADES = {
+    "fsr4": {
+        "name": "FSR 4",
+        "needs": "FSR 3.1 or newer",
+        "menu": "FSR",
+        "env": ["PROTON_FSR4_UPGRADE=1", "FSR4_UPGRADE=1"],
+        "label": ["FSR_WATERMARK=1"],
+    },
+    "dlss": {
+        "name": "The newest DLSS",
+        "needs": "DLSS",
+        "menu": "DLSS",
+        # The preset alone does nothing for an old DLSS file, so the driver's updater has to bring the new one.
+        "env": [
+            "PROTON_ENABLE_NGX_UPDATER=1",
+            "DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=on",
+            "DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_latest",
+        ],
+        "label": ["DXVK_NVAPI_SET_NGX_DEBUG_OPTIONS=DLSSIndicator=1024"],
+    },
+}
+UPGRADE_COST = 0.15  # share of the FPS. Published tests of FSR 4 on RDNA 2 and 3 handhelds: 3 to 15 %
 
 _NVIDIA = "NVIDIA driver"
 _VULKAN = {  # by kernel driver: the name to show, and the package with the Vulkan driver
@@ -104,6 +128,26 @@ def available(hardware: dict, sys: Path = Path("/sys")) -> list[str]:
     if any(value.isdigit() and int(value) >= 11 for value in generations):  # on by default before that
         found.append("amd_ngg_culling")
     return found
+
+
+def upgrades(hardware: dict, sys: Path = Path("/sys")) -> list[str]:
+    """The upscaler upgrades this graphics card can run."""
+    if _NVIDIA in hardware.get("drivers", {}):
+        return ["dlss"] if "RTX" in hardware.get("gpu", "") else []
+    if hardware.get("model", "").startswith("deck"):
+        return ["fsr4"]
+    for major in (sys / "class/drm").glob("card*/device/ip_discovery/die/0/GC/0/major"):
+        version = _read(major), _read(major.with_name("minor"))
+        if all(part.isdigit() for part in version) and tuple(map(int, version)) >= (10, 3):  # RDNA 2
+            return ["fsr4"]
+    return []
+
+
+def upgrade_for(features: set[str], anticheat: bool, stack: list[dict], possible: list[str]) -> str:
+    """The upgrade that fits this game, or "". Another tool in the upscaler's place does this job already."""
+    if anticheat or any(item["active"] and item.get("swaps") for item in stack):
+        return ""
+    return next((kind for kind in possible if UPGRADES[kind]["needs"] in features), "")
 
 
 def choose(plan: dict, allowed: list[str]) -> list[dict]:

@@ -123,6 +123,9 @@ def stack_rules(context: Context) -> list[str]:
         "Ultra Performance below 4K. Lower expensive effects before the upscaler's quality.",
         "Never switch the game's temporal anti-aliasing or motion vectors off while an upscaler is on: it needs them. Sharpen once: if "
         "the upscaler sharpens, extra sharpening filters go off, because halos look like ghosting.",
+        "Only in an UNREAL_ENGINE_INI, and only if the game uses Unreal's own TAA or TSR and no DLSS, FSR or XeSS: trails behind moving "
+        "things get shorter with r.TemporalAACurrentFrameWeight=0.08 (TAA) or r.TSR.Velocity.WeightClampingSampleCount=2 (TSR), in "
+        "[SystemSettings]. More than that makes edges shimmer.",
     ]
     if not context.layered:
         rules.insert(0, "No external upscaler or frame generator is in use for this game. In-game upscaling may be tuned if present.")

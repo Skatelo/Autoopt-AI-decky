@@ -37,6 +37,7 @@ import {
   restore,
   saveKeys,
   setFramegen,
+  setUpgrade,
   setToggle,
   testConnection,
 } from "./api";
@@ -78,6 +79,13 @@ const STATUS: Record<Status, { text: string; color: string }> = {
   postponed: { text: "Waiting for the AI provider", color: "#e5b143" },
   uninstalled: { text: "Not installed", color: "#8b929a" },
 };
+
+const UPGRADE = [
+  { data: 0, label: "Automatic" },
+  { data: 1, label: "On" },
+  { data: 3, label: "On, show its version in the game" },
+  { data: 2, label: "Off" },
+];
 
 const FRAMEGEN = [
   { data: 0, label: "Detect automatically" },
@@ -177,6 +185,7 @@ function GameCard({ game, usable, measuring, problem }: { game: GameRecord; usab
           </div>
         ))}
         {game.clock && <div style={small}>{game.clock.text}</div>}
+        {game.upgrade?.text && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.upgrade.text}</div>}
         {game.driver_test && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.driver_test}</div>}
         <Fps fps={game.fps} measuring={measuring} problem={problem} />
         {game.updated && <div style={small}>The game was updated since. Re-optimize if it reset its settings.</div>}
@@ -648,6 +657,18 @@ function Content() {
                   rgOptions={FRAMEGEN}
                   selectedOption={game.framegen ?? 0}
                   onChange={(option) => act(setFramegen(game.appid, option.data))}
+                />
+              </PanelSectionRow>
+            )}
+            {game.status !== "new" && game.upgradable && settings.driver && (
+              <PanelSectionRow>
+                <DropdownItem
+                  layout="below"
+                  label={game.upgradable === "dlss" ? "Newest DLSS" : "FSR 4"}
+                  description="Less ghosting, but fewer FPS. Automatic uses it only if there is speed to spare."
+                  rgOptions={UPGRADE}
+                  selectedOption={game.upgrade_choice ?? 0}
+                  onChange={(option) => act(setUpgrade(game.appid, option.data))}
                 />
               </PanelSectionRow>
             )}

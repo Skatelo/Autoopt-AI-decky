@@ -140,5 +140,8 @@ class Plugin:
     async def set_framegen(self, appid: str, multiplier: int) -> dict:
         return await self.engine.set_framegen(str(appid), int(multiplier))
 
+    async def set_upgrade(self, appid: str, choice: int) -> dict:
+        return await self.engine.set_upgrade(str(appid), int(choice))
+
     async def restore(self, appid: str) -> dict:
         return await self.engine.restore(str(appid))

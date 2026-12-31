@@ -67,6 +67,11 @@ export interface GameRecord {
   driver?: { env: string; name: string; reason: string }[];
   /** What became of them in Steam: `asked` by the AI, `added` to the launch options. */
   driver_set?: { asked?: string[]; added?: string[] };
+  /** The newer upscaler that fits this game, or "". */
+  upgradable?: "" | "fsr4" | "dlss";
+  /** 0: AutoOpt decides, 1: on, 2: off, 3: on and it shows its version. */
+  upgrade_choice?: number;
+  upgrade?: { mode?: string; text?: string };
   /** What a new graphics driver did to this game. */
   driver_test?: string;
   /** Result of the graphics clock test. */
@@ -155,4 +160,5 @@ export const driverWritten = callable<[appid: string, current: string], void>("d
 export const menuStart = callable<[appid: string], Result>("menu_start");
 export const menuStop = callable<[], void>("menu_stop");
 export const setFramegen = callable<[appid: string, multiplier: number], Result>("set_framegen");
+export const setUpgrade = callable<[appid: string, choice: number], Result>("set_upgrade");
 export const restore = callable<[appid: string], Result>("restore");

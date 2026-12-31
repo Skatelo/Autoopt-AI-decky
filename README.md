@@ -103,11 +103,11 @@ They go into the game's launch options in Steam and work from the next start. Yo
 
 Which versions it can read: AMD and Intel (Vulkan driver, Mesa, Linux kernel) and NVIDIA on SteamOS and Arch-based systems; elsewhere Mesa, the kernel and NVIDIA. Of the kernel, only a change like 7.2 to 7.3 counts. Options that a new driver invents are not used by themselves: the list above grows with updates of this plugin.
 
-Popular tips that are left out because they do nothing here: `mesa_glthread=true` (already the default for AMD) and `MESA_SHADER_CACHE_MAX_SIZE` (ignored with the single-file shader cache).
+Popular tips that are left out because they do nothing here: `mesa_glthread=true` (already the default for AMD) and `MESA_SHADER_CACHE_MAX_SIZE` (ignored with the single-file shader cache). Also left out: `ntsync` options (current Proton versions use it by themselves, and tests show about the same FPS as before) and `VKD3D_CONFIG=no_upload_hvv` (its developers say it lowers graphics performance).
 
 Tested with a simulated Steam client and a simulated `steamosctl`, not yet on a physical device.
 
-Sources: [Mesa's environment variables](https://docs.mesa3d.org/envvars.html), [NVIDIA's OpenGL settings](https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/openglenvvariables.html), [the NVIDIA shader cache problem in Steam](https://github.com/ValveSoftware/steam-for-linux/issues/11392).
+Sources: [Mesa's environment variables](https://docs.mesa3d.org/envvars.html), [NVIDIA's OpenGL settings](https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/openglenvvariables.html), [the NVIDIA shader cache problem in Steam](https://github.com/ValveSoftware/steam-for-linux/issues/11392), [vkd3d-proton's options](https://github.com/HansKristian-Work/vkd3d-proton#environment-variables).
 
 ## Less ghosting with upscalers and frame generation
 
@@ -125,16 +125,34 @@ Ghosting cannot be removed from a finished picture, but much of it has a cause t
 
 The choice **Frame Generation** also helps if a tool is recognized but its multiplier is not known.
 
+**The newer upscaler (FSR 4, newest DLSS).** Newer upscalers ghost less, but cost speed. If a game has the right files, AutoOpt can switch the newer version on through the game's launch options:
+
+| Game has | Graphics card | Launch options |
+|---|---|---|
+| FSR 3.1 or newer for Direct3D 12 | AMD RDNA 2 or newer, Steam Deck | `PROTON_FSR4_UPGRADE=1 FSR4_UPGRADE=1` (Proton versions differ in the name they read) |
+| DLSS | NVIDIA RTX | `PROTON_ENABLE_NGX_UPDATER=1` and the override that selects the preset NVIDIA recommends |
+
+- **Automatic:** after a play test with about 15% speed to spare, or with a graphics card that is at most 65% busy, it is switched on and measured in the next session. If the game then misses its FPS goal, it is switched off again. The game shows the FPS before and with it.
+- **On** and **Off** are your decision, whatever the FPS. **On, show its version in the game** asks FSR or DLSS to write its version on the screen, so that you can see whether it really works.
+- FSR or DLSS must be chosen in the game's own menu, otherwise nothing changes.
+- If a game closes before there is any gameplay, it is switched off again, because the game may not start with it.
+- Never used in games with anti-cheat, in non-Steam games, or if another tool such as OptiScaler or ANR already takes the upscaler's place. Your own launch options win.
+
+What it costs: XDA measured FSR 4 against FSR 3.1 on a Steam Deck (through OptiScaler): 49 to 44 FPS in Shadow of the Tomb Raider, 31 to 30 in Horizon Zero Dawn Remastered. On a ROG Ally X with `PROTON_FSR4_UPGRADE=1` it was 47 to 40. AMD does not officially support FSR 4 on the Steam Deck, so it depends on the Proton version whether it works there; the version on the screen tells.
+
 **What it changes in the game**
 
 - With such a tool in use: motion blur, film grain, chromatic aberration, depth of field and V-Sync off. With the game's own frame generation: only motion blur off. A tool that is installed but not used for the game changes nothing.
 - Only one frame generator: the game's own is turned off if a tool adds frames on top, and stays on if the tool takes its place.
 - The AI prefers the upscaler's Quality and Balanced modes and lowers expensive effects first. Ultra Performance is refused below 4K. It is told to keep temporal anti-aliasing and motion vectors, which upscalers need, and to sharpen only once.
+- In Unreal games that use neither DLSS, FSR nor XeSS, the AI may make the engine's own anti-aliasing (TAA, TSR) trust old frames less, which shortens trails. The values are limited, because too much of it shimmers.
 - **More real frames.** With 2x frame generation, 60 FPS on screen are 30 real ones. AutoOpt reads the multiplier, counts the real frames in the play test, and lowers settings until about 40 are real, or as many as the screen has room for (30 at 2x on a 60 Hz screen). Intel's guide for its frame generation names 40 as the minimum and 60 as better. Spare speed is not turned into heavier graphics here.
 
 **What it tells you.** After a session, the game shows **Cleaner picture** with a tip if there is a reason: two frame generators at once, too few real frames, 3x or more where 2x would be cleaner, a low Flow Scale or a performance mode although the game runs well, a tool that was added after the game was optimized, or OptiScaler making frames from the upscaler without HUDFix, which smears text. You change those in the tool's own plugin.
 
-Limits: AutoOpt cannot see ghosting, it only knows its usual causes. The game's own frame generation is assumed to be 2x unless you choose something else. FSR 4 and ANR need a graphics card that can run them; AutoOpt does not install or switch on either. If the number of real frames is unknown (Adaptive or Partitioned mode, different profiles for battery and charger, OptiScaler's or ANR's frame generation, two generators), the session is not judged until you choose the number.
+Limits: AutoOpt cannot see ghosting, it only knows its usual causes. The game's own frame generation is assumed to be 2x unless you choose something else. FSR 4 and ANR need a graphics card that can run them; AutoOpt does not install ANR or OptiScaler. The newer upscaler was tested with simulated games and a simulated Steam client, not yet on a physical device. If the number of real frames is unknown (Adaptive or Partitioned mode, different profiles for battery and charger, OptiScaler's or ANR's frame generation, two generators), the session is not judged until you choose the number.
+
+Sources: [XDA's FSR 4 measurements](https://www.xda-developers.com/hacked-fsr4-onto-my-steam-deck-before-valve-could-ship-it-officially/), [NVIDIA's guide for DLSS on Linux](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/gaming.html), [dxvk-nvapi's driver settings](https://github.com/jp7677/dxvk-nvapi/wiki/Passing-driver-settings), [Epic's questions and answers about TSR](https://dev.epicgames.com/documentation/unreal-engine/temporal-super-resolution-frequently-asked-questions-for-unreal-engine).
 
 ## Hidden cores
 

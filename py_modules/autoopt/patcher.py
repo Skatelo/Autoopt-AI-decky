@@ -435,6 +435,10 @@ _UE_SECTIONS = {
     "/script/engine.streamingsettings", "/script/engine.garbagecollectionsettings",
 }
 _UE_KEY = re.compile(r"^(r|s|gc|fx|foliage|grass|D3D12)\.[A-Za-z][\w.]*$")
+_HISTORY = {  # how much Unreal's anti-aliasing trusts earlier frames: too much ghosts, too little shimmers
+    "r.temporalaacurrentframeweight": (0.04, 0.12),
+    "r.tsr.velocity.weightclampingsamplecount": (2, 8),
+}
 _OPAQUE = re.compile(r"(?=.*[A-Fa-f])[0-9A-Fa-f\-]{16,}")
 _NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 _PLAIN_STRING = re.compile(r"^[A-Za-z0-9][\w .+\-]{0,63}$")
@@ -557,6 +561,9 @@ def check(name: str, old: str, new: str, context: Context) -> None:
             raise Reject("the highest quality level of this game is unknown")
         if label.endswith("pool size") and number > context.pool_limit_mb:
             raise Reject("texture pool larger than the VRAM budget")
+        low, high = _HISTORY.get(name.lower(), (number, number))
+        if not low <= number <= high:
+            raise Reject("would make the picture ghost or shimmer")
         if name.lower().startswith("sg.") and "resolution" not in label and not 0 <= number <= 4:
             raise Reject("outside Unreal's 0-4 scalability range")
 
