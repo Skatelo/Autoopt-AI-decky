@@ -7,7 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import ai_client, detector, patcher, prompt, search
+from . import ai_client, detector, fps, patcher, prompt, search
 from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
@@ -20,6 +20,8 @@ RETRY_DELAYS = (300, 1800, 7200)
 FINISHED = {"optimized", "restored"}
 # Give up on a game after this many failed answers, so it cannot use up API credit forever.
 MAX_FAILURES = 5
+_FRAME_GEN = re.compile(r"frame_?gen|dlssg|fsr3?_?fg", re.I)
+_OFF = {"0", "false", "off", "no", "none", ""}
 
 
 class Engine:
@@ -48,6 +50,8 @@ class Engine:
         self._missing: dict[str, int] = {}
         self._lock = asyncio.Lock()  # one writer at a time: optimize or restore
         self._tasks: list[asyncio.Task] = []
+        self._meters: dict[str, tuple[asyncio.Task, fps.Meter, str]] = {}  # running games being measured
+        self._fps_problem = ""
 
     # ------------------------------------------------------------ lifecycle
 
@@ -66,12 +70,15 @@ class Engine:
             asyncio.create_task(self._forever(self.watch_installs, WATCH_SECONDS)),
             asyncio.create_task(self._forever(self.tick, TICK_SECONDS)),
             asyncio.create_task(self._forever(self._work_once, 0)),
+            asyncio.create_task(self._forever(self.watch_fps, TICK_SECONDS)),
         ]
 
     async def stop(self) -> None:
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        for appid in list(self._meters):
+            await self._stop_measuring(appid)
 
     async def _forever(self, step: Callable[[], Awaitable[None]], pause: float) -> None:
         while True:
@@ -84,7 +91,7 @@ class Engine:
 
     async def _notify(self, record: dict, toast: str = "") -> None:
         try:
-            await self._emit("autoopt_update", record, toast)
+            await self._emit("autoopt_update", self._public(record), toast)
         except Exception as error:
             self._log.warning("Could not reach the UI: %r", error)
 
@@ -168,7 +175,7 @@ class Engine:
             self._missing[appid] = self._missing.get(appid, 0) + 1 if gone else 0
             if self._missing[appid] >= 2 and record.get("status") != "uninstalled":
                 self.store.known.discard(appid)
-                record.update(status="uninstalled", message="", rolled_back=False, failures=0)
+                record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={})
                 self.store.save()
 
     async def keys_changed(self) -> None:
@@ -203,6 +210,7 @@ class Engine:
         if await asyncio.to_thread(detector.is_running, appid):
             await self._wait_for_close(appid, trigger)
             return
+        await self._stop_measuring(appid)  # this session still belongs to the old settings
         try:
             await self._optimize(game, trigger)
         except ai_client.KeyProblem as error:
@@ -342,6 +350,9 @@ class Engine:
             return
         await asyncio.to_thread(patcher.commit, appid, changes, self.backups)
         self._log.info("Optimized %s: %d changes in %d files", appid, len(applied), len(changes))
+        record = self.store.games[appid]
+        if applied:  # new settings need a new measurement
+            record["fps"] = {"before": record.get("fps", {}).get("before")}
         await self._set(
             appid,
             toast=f"Auto-Optimized {game.name} (Max Visuals + FPS)" if applied else f"{game.name} is already optimal",
@@ -351,6 +362,7 @@ class Engine:
             sources=sources[:8],
             sources_cited=bool(answer.sources) or not native,
             changes=applied,
+            tuned=bool(applied) or self._tuned(record),
             rejected=len(rejected),
             buildid=game.buildid,
             time=patcher.now(),
@@ -367,6 +379,63 @@ class Engine:
         for note in notes:
             self._log.info("Search: %s", settings.redact(note))
         return results
+
+    # ------------------------------------------------------------ measuring
+
+    @staticmethod
+    def _tuned(record: dict) -> bool:
+        """Are changes from this plugin in the game's files right now?"""
+        return bool(record.get("tuned", record.get("changes")))
+
+    async def watch_fps(self) -> None:
+        running = await asyncio.to_thread(detector.running_games)
+        for appid in self._meters.keys() - running:
+            await self._stop_measuring(appid)
+        for appid in (running & self.installed.keys()) - self._meters.keys():
+            record = self.store.games.get(appid, {})
+            phase = "after" if self._tuned(record) else "before"
+            done = fps.Meter(record.get("fps", {}).get(phase)).seconds
+            meter = fps.Meter()
+            task = asyncio.create_task(fps.measure(appid, meter, fps.MAX_SECONDS - done))
+            self._meters[appid] = task, meter, phase
+
+    async def _stop_measuring(self, appid: str) -> None:
+        if appid not in self._meters:
+            return
+        task, meter, phase = self._meters.pop(appid)
+        task.cancel()
+        problem = (await asyncio.gather(task, return_exceptions=True))[0]
+        if isinstance(problem, fps.Unavailable):
+            self._fps_problem = str(problem)
+            self._log.info("FPS of %s not measured: %s", appid, problem)
+        elif isinstance(problem, Exception):
+            self._log.warning("FPS of %s not measured: %r", appid, problem)
+        if not meter.frames:
+            return
+        self._fps_problem = ""
+        game = self.installed.get(appid)
+        record = self.store.games.setdefault(appid, {"appid": appid, "name": game.name if game else appid, "status": "new"})
+        old = fps.report(record.get("fps", {})) or {}
+        total = fps.Meter(record.get("fps", {}).get(phase))
+        total.merge(meter)
+        await self._set(appid, fps={**record.get("fps", {}), phase: total.saved()})
+        self._log.info("FPS of %s %s: %.1f average, %.1f low, %d s", appid, phase, meter.average, meter.low, meter.seconds)
+        new = self._public(record)["fps"]
+        if new["verdict"] and not old.get("verdict"):
+            await self._notify(
+                record, f"{record['name']}: {new['before']['average']} → {new['after']['average']} FPS after optimizing"
+            )
+
+    @staticmethod
+    def _public(record: dict) -> dict:
+        """The record for the UI: the FPS verdict instead of the raw histogram."""
+        if not record.get("fps"):
+            return record
+        generated = any(item.get("active") and item.get("frame_gen") for item in record.get("stack", [])) or any(
+            _FRAME_GEN.search(change["key"]) and str(change["new"]).strip().lower() not in _OFF
+            for change in record.get("changes", [])
+        )
+        return {**record, "fps": fps.report(record["fps"], generated)}
 
     # ------------------------------------------------------------ restore
 
@@ -391,7 +460,9 @@ class Engine:
                 message = f"Restored {len(restored)} files, {len(problems)} failed. {problems[0]}"
                 await self._set(appid, status="error", message=message, retry_at=0)
                 return {"ok": False, "message": message}
-            await self._set(appid, status="restored", message="", changes=[], sources=[], summary="", retry_at=0)
+            await self._set(
+                appid, status="restored", message="", changes=[], sources=[], summary="", retry_at=0, tuned=False
+            )
             return {"ok": True, "message": f"Restored {len(restored)} original files"}
 
     # ------------------------------------------------------------ UI state
@@ -405,7 +476,7 @@ class Engine:
                 continue
             games.append(
                 {
-                    **record,
+                    **self._public(record),
                     "appid": appid,
                     "name": game.name if game else record.get("name", appid),
                     "status": record.get("status", "new"),
@@ -421,5 +492,7 @@ class Engine:
             "games": games,
             "last": self.store.last,
             "busy": self.busy,
+            "measuring": [appid for appid, (task, _, _) in self._meters.items() if not task.done()],
+            "fps_problem": self._fps_problem,
             "settings_dir": str(self.settings_dir),
         }

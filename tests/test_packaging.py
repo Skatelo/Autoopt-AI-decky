@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 # library modules may be missing from its frozen Python, so verify before adding one.
 FROZEN = {
     "__future__", "asyncio", "certifi", "codecs", "collections", "dataclasses", "decky", "hashlib", "html",
-    "ipaddress", "json", "logging", "os", "pathlib", "re", "ssl", "stat", "tempfile", "time", "urllib", "autoopt",
+    "ipaddress", "json", "logging", "math", "os", "pathlib", "re", "ssl", "stat", "struct", "tempfile", "time", "urllib", "autoopt",
 }
 
 

@@ -9,6 +9,7 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 3. **Research.** With a paid Gemini key, Gemini uses Google Search. Free Gemini keys and all other providers get results from SteamDeckHQ, PCGamingWiki and ProtonDB, plus TinyFish, Tavily, Brave or DuckDuckGo.
 4. **Ask.** The AI returns strict JSON edits. Every edit is checked on the device; anything unsafe is dropped.
 5. **Back up, then write.** The original is stored first. Only the changed values are replaced, so comments and formatting stay the same.
+6. **Measure.** It records the game's real frame rate before and after the changes and shows whether they helped.
 
 ## Install
 
@@ -17,6 +18,22 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 3. Choose **Developer > Install Plugin from ZIP** and pick the file.
 
 > Tested with Decky Loader 4.0.0 and a synthetic Steam library, not yet on a physical Steam Deck. Start with one single-player game.
+
+## Did it help? FPS before and after
+
+The plugin measures while you play and compares the original settings with the optimized ones: average FPS and the 1% low (the slowest 1% of frames, which you feel as stutter). There is nothing to turn on.
+
+1. Play the game for at least 5 minutes, then close it. This is **Before**. The game is optimized now.
+2. Play the same part again for at least 5 minutes and close it. This is **After**, and the verdict appears in the panel.
+
+If a game was optimized before it was measured, press **Restore Original Backup**, play 5 minutes, close the game, press **Optimize Now** and play again.
+
+- A comparison needs 2 measured minutes on each side. The first minute of a session and pauses over one second (loading, sleep) are left out. At most 30 minutes per side are kept.
+- Different places in a game run at different speeds, so play the same part. Only a change of 10% or more in average FPS counts as better or worse. The 1% low is shown but does not decide, because it varies a lot between sessions.
+- A frame limit or the display's refresh rate hides improvements. The panel says so when a side was held at one speed.
+- Frames added by a frame generator (MAKO, LSFG-VK, OptiScaler or the game's own) are counted, because they are shown. The panel mentions it.
+- Tested with gamescope 3.17.4 on a virtual screen, using its older frame timing mode. The timing mode that gamescope 3.16.22 and newer use by default needs a real display and is not tested yet.
+- The numbers come from gamescope, the SteamOS compositor. This needs Game Mode and gamescope 3.16.15 or newer. Measuring uses about 1 to 2% of one CPU core.
 
 ## API keys
 
@@ -77,7 +94,7 @@ These are enforced in code, whatever the AI answers:
 - Steam games only, not non-Steam shortcuts.
 - Games that keep graphics settings in the registry, binary files or other formats are reported as "No graphics config found yet".
 - Named options such as `DepthOfField=High` are only turned off when the AI knows the right word for that game.
-- FPS is not measured. Settings are chosen from your hardware, the game's current values and online guides.
+- The plugin reports slower results but does not undo them by itself. Use **Restore Original Backup**.
 - Each game is optimized once. After docking to a different display, press **Re-Optimize Now**.
 - Video memory is only read for AMD cards. For NVIDIA and Intel the AI goes by the card's name.
 - A model family that a provider renames or replaces needs a plugin update.
@@ -102,6 +119,7 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `main.py` | Methods called by the UI |
 | `py_modules/autoopt/engine.py` | Triggers, queue and the optimization pipeline |
 | `py_modules/autoopt/detector.py` | Steam libraries, hardware, config files, plugin stack |
+| `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
 | `py_modules/autoopt/search.py` | Web research |
 | `py_modules/autoopt/ai_client.py` | AI providers |
 | `py_modules/autoopt/prompt.py` | Prompt |

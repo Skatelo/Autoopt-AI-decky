@@ -8,7 +8,7 @@ import time
 import pytest
 from conftest import APPID, UE_DIR, USER_SETTINGS
 
-from autoopt import ai_client, detector, engine as engine_module, net
+from autoopt import ai_client, detector, engine as engine_module, fps, net
 from autoopt.engine import Engine
 
 KEY = "AIza-secret-1234567890"
@@ -39,7 +39,7 @@ class Rig:
         monkeypatch.setattr(engine_module, "SETTLE_SECONDS", 0)
         # The model lookup has its own tests; here every request is one paid AI call.
         monkeypatch.setattr(ai_client, "_newest", {"gemini": ("gemini-helium", time.time())})
-        monkeypatch.setattr(detector, "is_running", lambda appid, *_: appid in self.running)
+        monkeypatch.setattr(detector, "running_games", lambda *_: set(self.running))
         self.hardware = {"name": "Steam Deck OLED", "cpu": "", "gpu": "AMD Custom GPU 0932", "ram_mb": 14000, "vram_mb": 1024, "resolution": "1280x800",
                          "refresh_hz": 90, "external_display": False}
         monkeypatch.setattr(detector, "detect_hardware", lambda: self.hardware)
@@ -337,3 +337,112 @@ def test_real_background_tasks_start_and_stop(rig):
 
     asyncio.run(go())
     assert rig.engine.store.games[APPID]["status"] == "optimized"
+
+
+# ---------------------------------------------------------------- FPS before and after
+
+
+class Play:
+    """Sessions with a faked gamescope that shows frames of a fixed length."""
+
+    def __init__(self, rig, monkeypatch):
+        self.rig, self.ms, self.problem = rig, 25, None
+
+        async def measure(appid, meter, limit):
+            if self.problem:
+                raise self.problem
+            while meter.seconds < min(300, limit):
+                meter.add(self.ms * (0.7 + 0.3 * (meter.frames % 3)))
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(fps, "measure", measure)
+
+    async def session(self, ms, close=True):
+        engine, self.ms = self.rig.engine, ms
+        self.rig.running.add(APPID)
+        await engine._refresh()
+        await engine.watch_fps()
+        await asyncio.sleep(0)
+        assert engine.state()["measuring"] == ([] if self.problem else [APPID])
+        self.rig.running.clear()
+        if close:
+            await engine.game_closed(APPID)
+            await self.rig.drain()
+        await engine.watch_fps()
+        return self.shown()
+
+    def shown(self):
+        return next(g for g in self.rig.engine.state()["games"] if g["appid"] == APPID).get("fps")
+
+
+@pytest.fixture
+def play(rig, monkeypatch):
+    return Play(rig, monkeypatch)
+
+
+def test_first_session_is_before_and_the_next_is_after(rig, play):
+    async def go():
+        shown = await play.session(25)
+        # Optimizing started before the watcher noticed the exit, and still the session counts as "before".
+        assert rig.engine.store.games[APPID]["status"] == "optimized"
+        assert shown["before"]["average"] == 40 and shown["after"] is None and not shown["verdict"]
+        shown = await play.session(20)
+        assert (shown["before"]["average"], shown["after"]["average"], shown["verdict"]) == (40, 50, "better")
+        await play.session(20)  # a second session adds up, without a second toast
+        assert play.shown()["after"]["minutes"] == 10
+
+    asyncio.run(go())
+    assert rig.toasts[1:] == ["Test Game: 40 → 50 FPS after optimizing"]
+    assert "bins" not in json.dumps(rig.engine.state())
+    rig.engine = rig.new_engine()  # remembered after a restart
+    assert rig.engine.state()["games"][0]["fps"]["verdict"] == "better"
+
+
+def test_restore_measures_the_original_again_and_new_changes_start_over(rig, play):
+    async def go():
+        await rig.engine._refresh()
+        await rig.engine.enqueue(APPID, "manual")  # optimized before it was ever played
+        await rig.drain()
+        shown = await play.session(20)
+        assert shown["before"] is None and "restore the backup" in shown["text"]
+        assert (await rig.engine.restore(APPID))["ok"]
+        shown = await play.session(25)
+        assert (shown["before"]["average"], shown["after"]["average"]) == (40, 50)
+        await rig.engine.enqueue(APPID, "manual")
+        await rig.drain()
+        assert play.shown()["before"]["average"] == 40 and play.shown()["after"] is None
+        assert (await play.session(30))["verdict"] == "worse"
+
+    asyncio.run(go())
+
+
+def test_measuring_stops_at_the_limit_and_survives_unload(rig, play):
+    async def go():
+        for _ in range(8):
+            await play.session(25, close=False)
+        assert play.shown()["before"]["minutes"] == 30
+        rig.running.add(APPID)
+        rig.engine.store.games[APPID]["fps"] = {}
+        await rig.engine.watch_fps()
+        await asyncio.sleep(0)
+        await rig.engine.stop()
+        assert play.shown()["before"]["minutes"] == 5
+
+    asyncio.run(go())
+
+
+def test_games_still_get_optimized_when_fps_cannot_be_measured(rig, play):
+    play.problem = fps.Unavailable("Update SteamOS")
+    assert asyncio.run(play.session(25)) is None
+    assert rig.engine.store.games[APPID]["status"] == "optimized"
+    assert rig.engine.state()["fps_problem"] == "Update SteamOS"
+
+
+def test_generated_frames_are_mentioned(rig, play):
+    rig.world.launch_options("~/.local/bin/mako-run %command%")
+
+    async def go():
+        await play.session(25)
+        return await play.session(12)
+
+    assert "Frame generation is on" in asyncio.run(go())["text"]

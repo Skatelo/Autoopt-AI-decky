@@ -14,6 +14,8 @@ import { useCallback, useEffect, useState } from "react";
 import { FaMagic } from "react-icons/fa";
 
 import {
+  FpsReport,
+  FpsSide,
   GameRecord,
   KeyForm,
   PluginState,
@@ -92,7 +94,37 @@ function Badge({ text, active }: { text: string; active: boolean }) {
   );
 }
 
-function GameCard({ game }: { game: GameRecord }) {
+const VERDICT: Record<FpsReport["verdict"], string> = {
+  "": "#8b929a",
+  better: "#59bf40",
+  same: "#66c0f4",
+  mixed: "#e5b143",
+  worse: "#e35e5e",
+};
+
+function Fps({ fps, measuring, problem }: { fps?: FpsReport | null; measuring: boolean; problem: string }) {
+  const row = (name: string, side?: FpsSide | null) =>
+    side && (
+      <div>
+        {name}: <b>{side.average} FPS</b> · 1% low {side.low} · measured {side.minutes} min
+      </div>
+    );
+  if (!fps && !measuring && !problem) return null;
+  return (
+    <div style={{ marginTop: 4, fontSize: 12 }}>
+      {row("Before", fps?.before)}
+      {row("After", fps?.after)}
+      {fps?.text && <div style={{ color: VERDICT[fps.verdict] }}>{fps.text}</div>}
+      {measuring ? (
+        <div style={{ opacity: 0.8 }}>Measuring FPS while you play. The result updates when you close the game.</div>
+      ) : (
+        !fps && problem && <div style={{ opacity: 0.8 }}>{problem}</div>
+      )}
+    </div>
+  );
+}
+
+function GameCard({ game, measuring, problem }: { game: GameRecord; measuring: boolean; problem: string }) {
   const status = STATUS[game.status];
   const changes = game.changes ?? [];
   const small = { fontSize: 12, opacity: 0.8 };
@@ -105,6 +137,7 @@ function GameCard({ game }: { game: GameRecord }) {
           {game.status === "optimized" && ` · ${changes.length} ${changes.length === 1 ? "change" : "changes"}`}
         </div>
         {game.message && <div style={small}>{game.message}</div>}
+        <Fps fps={game.fps} measuring={measuring} problem={problem} />
         {game.updated && <div style={small}>The game was updated since. Re-optimize if it reset its settings.</div>}
         {!!game.stack?.length && (
           <div style={{ marginTop: 4 }}>
@@ -393,7 +426,7 @@ function Content() {
               />
             </PanelSectionRow>
             <PanelSectionRow>
-              <GameCard game={game} />
+              <GameCard game={game} measuring={state.measuring.includes(game.appid)} problem={state.fps_problem} />
             </PanelSectionRow>
             <PanelSectionRow>
               <ButtonItem

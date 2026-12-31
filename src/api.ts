@@ -31,6 +31,19 @@ export interface Change {
   reason: string;
 }
 
+export interface FpsSide {
+  average: number;
+  low: number;
+  minutes: number;
+}
+
+export interface FpsReport {
+  before: FpsSide | null;
+  after: FpsSide | null;
+  verdict: "" | "better" | "same" | "mixed" | "worse";
+  text: string;
+}
+
 export interface GameRecord {
   appid: string;
   name: string;
@@ -40,6 +53,7 @@ export interface GameRecord {
   stack?: StackItem[];
   sources?: string[];
   changes?: Change[];
+  fps?: FpsReport | null;
   time?: number;
   has_backup?: boolean;
   updated?: boolean;
@@ -62,6 +76,8 @@ export interface PluginState {
   games: GameRecord[];
   last: string;
   busy: string;
+  measuring: string[];
+  fps_problem: string;
   settings_dir: string;
 }
 

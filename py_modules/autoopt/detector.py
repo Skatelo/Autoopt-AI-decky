@@ -119,18 +119,22 @@ def installed_games(root: Path) -> dict[str, Game]:
     return games
 
 
-def is_running(appid: str, proc: Path = Path("/proc")) -> bool:
+def running_games(proc: Path = Path("/proc")) -> set[str]:
     """Steam starts every game through ``reaper SteamLaunch AppId=<id>``."""
-    needle = f"AppId={appid}".encode()
+    found = set()
     for entry in proc.iterdir():
         if entry.name.isdigit():
             try:
                 arguments = (entry / "cmdline").read_bytes().split(b"\0")
             except OSError:
                 continue
-            if needle in arguments and b"SteamLaunch" in arguments:
-                return True
-    return False
+            if b"SteamLaunch" in arguments:
+                found |= {item[6:].decode() for item in arguments if re.fullmatch(rb"AppId=\d+", item)}
+    return found
+
+
+def is_running(appid: str, proc: Path = Path("/proc")) -> bool:
+    return appid in running_games(proc)
 
 
 def launch_options(root: Path, appid: str) -> str:
