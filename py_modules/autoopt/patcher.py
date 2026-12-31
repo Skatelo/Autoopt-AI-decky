@@ -10,12 +10,13 @@ import json
 import os
 import re
 import stat
+import struct
 import time
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .detector import ConfigFile, is_protected, safe_target
+from .detector import REGISTRY, ConfigFile, is_protected, registry_lines, safe_target, words
 from .store import atomic_write, load_json
 
 MAX_EDITS = 80
@@ -58,15 +59,28 @@ PLAN_SCHEMA = {
 }
 
 
-def parse_plan(text: str) -> dict:
+def _json_answer(text: str, wanted: str) -> dict:
     text = text.strip()
     fence = re.fullmatch(r"```(?:json)?\s*\n(.*)\n```", text, re.S)
     try:
         plan = json.loads(fence.group(1) if fence else text)
     except (ValueError, RecursionError):
         raise PlanError("answer is not valid JSON") from None
-    if not isinstance(plan, dict) or not isinstance(plan.get("edits"), list):
-        raise PlanError("answer has no edits list")
+    if not isinstance(plan, dict) or not isinstance(plan.get(wanted), list):
+        raise PlanError(f"answer has no {wanted} list")
+    return plan
+
+
+def _summary(plan: dict) -> dict:
+    sources = plan.get("sources")
+    return {
+        "summary": str(plan.get("summary") or "")[:500],
+        "sources": [s for s in sources if isinstance(s, str)][:20] if isinstance(sources, list) else [],
+    }
+
+
+def parse_plan(text: str) -> dict:
+    plan = _json_answer(text, "edits")
     if len(plan["edits"]) > MAX_EDITS:
         raise PlanError("answer has too many edits")
     edits = []
@@ -81,12 +95,40 @@ def parse_plan(text: str) -> dict:
         if not all(isinstance(value, str) for value in edit.values()) or not edit["file"] or not edit["key"]:
             raise PlanError("edit has missing or invalid fields")
         edits.append(edit)
-    sources = plan.get("sources")
-    return {
-        "edits": edits,
-        "summary": str(plan.get("summary") or "")[:500],
-        "sources": [s for s in sources if isinstance(s, str)][:20] if isinstance(sources, list) else [],
-    }
+    return {"edits": edits, **_summary(plan)}
+
+
+MAX_ADVICE = 25
+ADVICE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["settings", "summary", "sources"],
+    "properties": {
+        "settings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["name", "value", "reason"],
+                "properties": {name: {"type": "string"} for name in ("name", "value", "reason")},
+            },
+        },
+        "summary": {"type": "string"},
+        "sources": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+
+def parse_advice(text: str) -> dict:
+    """Settings for the player to choose in the game's own menu."""
+    plan = _json_answer(text, "settings")
+    settings = []
+    for item in plan["settings"][:MAX_ADVICE]:
+        fields = [item.get(name) if isinstance(item, dict) else None for name in ("name", "value", "reason")]
+        if not all(isinstance(value, str) for value in fields) or not fields[0].strip() or not fields[1].strip():
+            raise PlanError("setting has missing or invalid fields")
+        settings.append({"key": fields[0].strip()[:80], "new": fields[1].strip()[:80], "reason": fields[2].strip()[:200]})
+    return {"settings": settings, **_summary(plan)}
 
 
 # ---------------------------------------------------------------- reading files
@@ -99,7 +141,7 @@ class Entry:
     value: str
     start: int
     end: int
-    kind: str  # "text" (ini/cfg) or the JSON type: "string", "number", "bool"
+    kind: str  # "text" (ini/cfg), the JSON type: "string", "number", "bool", or the registry type: "dword", "double"
     name: str  # what the setting is about, for rule matching
 
 
@@ -269,7 +311,31 @@ def _xml_entries(text: str) -> list[Entry]:
     return sorted(entries, key=lambda entry: entry.start)
 
 
+_REGISTRY_VALUE = re.compile(r'dword:([0-9a-f]{8})|hex\(4\):((?:[0-9a-f]{2},){7}[0-9a-f]{2})|"([^"\\]*)"')
+
+
+def _registry_entries(text: str) -> list[Entry]:
+    """Graphics values of Wine's user.reg. Unity stores fractions as eight bytes labelled as a number."""
+    entries = []
+    for section, name, line in registry_lines(text):
+        match = _REGISTRY_VALUE.fullmatch(line["value"])
+        if not match:
+            continue
+        start, end = line.span("value")
+        if match[1]:
+            kind, value = "dword", str(int(match[1], 16))
+        elif match[2]:
+            kind, value = "double", repr(struct.unpack("<d", bytes.fromhex(match[2].replace(",", "")))[0])
+        else:
+            kind, value, start, end = "text", match[3], start + 1, end - 1
+        key = re.sub(r"_h\d+$", "", name)  # Unity appends a checksum of the name
+        entries.append(Entry(section, key, value, start, end, kind, key))
+    return entries
+
+
 def read_entries(text: str, filename: str) -> list[Entry]:
+    if filename == REGISTRY:
+        return _registry_entries(text)
     suffix, first = Path(filename).suffix.lower(), text.lstrip("\ufeff \t\r\n")[:1]
     if suffix == ".json" or first == "{":
         try:
@@ -309,7 +375,6 @@ class Context:
         return any(item["id"] == "optiscaler" and item["active"] for item in self.stack)
 
 
-_WORDS = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _FRAMEGEN = re.compile(r"frame ?gen|dlss ?g\b|dlss ?fg|fsr( ?\d)? ?fg|xe ?fg|frame ?interpolation|multi ?frame|\bafmf")
 _GHOSTING = re.compile(
     r"motion ?blur|film ?grain|\bgrain(?! ?quant)|chromatic ?aberr|color ?fringe|depth ?of ?field|\bdof\b"
@@ -341,10 +406,6 @@ _OPAQUE = re.compile(r"(?=.*[A-Fa-f])[0-9A-Fa-f\-]{16,}")
 _NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 _PLAIN_STRING = re.compile(r"^[A-Za-z0-9][\w .+\-]{0,63}$")
 _SWITCHES = {"true": "false", "on": "off", "yes": "no", "enabled": "disabled", "enable": "disable"}
-
-
-def words(name: str) -> str:
-    return " ".join(_WORDS.findall(name)).lower()
 
 
 def is_private(entry: Entry) -> bool:
@@ -398,11 +459,15 @@ def coerce(entry: Entry, new: str) -> str:
         for on, off in _SWITCHES.items():
             if old.lower() in (on, off):
                 return _match_case(old, on if wanted else off)
-    if entry.kind == "number" or (entry.kind == "text" and _NUMBER.match(old)):
+    if entry.kind in ("number", "dword", "double") or (entry.kind == "text" and _NUMBER.match(old)):
         if new.lower() in ("true", "false") and old in ("0", "1"):
             new = "1" if new.lower() == "true" else "0"
         if not _NUMBER.match(old) or not _NUMBER.match(new):
             raise Reject("expected a number")
+        if entry.kind == "double":
+            return repr(float(new))
+        if entry.kind == "dword" and not 0 <= float(new) < 2**31:
+            raise Reject("does not fit a registry number")
         if "." not in old:
             if float(new) != int(float(new)):
                 raise Reject("expected a whole number")
@@ -416,6 +481,10 @@ def coerce(entry: Entry, new: str) -> str:
 
 
 def _raw(entry: Entry, value: str) -> str:
+    if entry.kind == "dword":
+        return f"dword:{int(value):08x}"
+    if entry.kind == "double":
+        return "hex(4):" + struct.pack("<d", float(value)).hex(",")
     return json.dumps(value, ensure_ascii=False) if entry.kind == "string" else value
 
 
@@ -443,6 +512,8 @@ def check(name: str, old: str, new: str, context: Context) -> None:
         raise Reject("OptiScaler needs the game's upscaler")
     number = float(new) if _NUMBER.match(new) else None
     if number is not None:
+        if label == "unity graphics quality" and _NUMBER.match(old) and number > float(old):
+            raise Reject("the highest quality level of this game is unknown")
         if _FPS_CAP.search(label) and 1 < number < context.refresh_hz:
             raise Reject("FPS cap below the display refresh rate")
         if label.endswith("pool size") and number > context.pool_limit_mb:
@@ -588,6 +659,17 @@ def _insert(text: str, section: str, values: dict[str, str]) -> str:
 # ---------------------------------------------------------------- backups and writing
 
 
+def _restored_registry(original: bytes, current: bytes) -> bytes:
+    """Games also keep progress in the registry, so only the graphics values go back."""
+    before = decode(original)[0]
+    text, encoding, bom = decode(current)
+    old = {(e.section, e.key): before[e.start : e.end] for e in _registry_entries(before)}
+    for entry in reversed(_registry_entries(text)):
+        if is_editable(entry):
+            text = text[: entry.start] + old.get((entry.section, entry.key), text[entry.start : entry.end]) + text[entry.end:]
+    return bom + text.encode(encoding)
+
+
 class Backups:
     """Pristine originals under ``backups/<appid>/<label>/<relative path>``."""
 
@@ -641,6 +723,8 @@ class Backups:
                     raise PatchError("target is not a regular file")
                 if not target.parent.resolve().is_relative_to(root.resolve()):
                     raise PatchError("target left the game folder")
+                if label == "registry":
+                    data = _restored_registry(data, target.read_bytes())
                 mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
                 atomic_write(target, data, mode)
                 restored.append(config_id)

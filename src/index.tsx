@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 import { FaMagic } from "react-icons/fa";
 
 import {
+  Change,
   FpsReport,
   FpsSide,
   GameRecord,
@@ -61,6 +62,7 @@ const STATUS: Record<Status, { text: string; color: string }> = {
   waiting: { text: "Waiting for the game to close", color: "#66c0f4" },
   optimized: { text: "Optimized", color: "#59bf40" },
   restored: { text: "Original files restored", color: "#8b929a" },
+  advice: { text: "Recommended settings ready", color: "#66c0f4" },
   no_config: { text: "No editable graphics settings", color: "#e5b143" },
   needs_key: { text: "API key needed", color: "#e5b143" },
   skipped: { text: "Not optimized", color: "#8b929a" },
@@ -158,13 +160,14 @@ function GameCard({ game, measuring, problem }: { game: GameRecord; measuring: b
 
 function ChangeList({ game }: { game: GameRecord }) {
   const [open, setOpen] = useState(false);
-  const changes = game.changes ?? [];
+  const advice = game.status === "advice";
+  const changes: (Partial<Change> & Pick<Change, "key" | "new" | "reason">)[] = (advice ? game.advice : game.changes) ?? [];
   if (!changes.length) return null;
   return (
     <>
       <PanelSectionRow>
         <ButtonItem layout="below" onClick={() => setOpen(!open)}>
-          {open ? "Hide Changes" : "Show Changes"}
+          {`${open ? "Hide" : "Show"} ${advice ? "Settings" : "Changes"}`}
         </ButtonItem>
       </PanelSectionRow>
       {open &&
@@ -172,7 +175,7 @@ function ChangeList({ game }: { game: GameRecord }) {
           <PanelSectionRow key={`${change.file}|${change.section}|${change.key}`}>
             <Field focusable highlightOnFocus childrenLayout="below" label={change.key} description={change.reason}>
               <div style={{ width: "100%", textAlign: "left", fontSize: 12, overflowWrap: "anywhere" }}>
-                {change.old ?? "not set"} → {change.new}
+                {advice ? <b>{change.new}</b> : `${change.old ?? "not set"} → ${change.new}`}
               </div>
             </Field>
           </PanelSectionRow>

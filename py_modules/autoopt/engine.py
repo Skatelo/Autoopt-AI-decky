@@ -7,7 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import ai_client, detector, fps, patcher, prompt, search
+from . import ai_client, detector, fps, patcher, prompt, search, shortcuts
 from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
@@ -20,6 +20,7 @@ RETRY_DELAYS = (300, 1800, 7200)
 FINISHED = {"optimized", "restored"}
 # Give up on a game after this many failed answers, so it cannot use up API credit forever.
 MAX_FAILURES = 5
+NON_STEAM = "non-steam"  # in the list of known games: non-Steam games are part of the baseline
 _FRAME_GEN = re.compile(r"frame_?gen|dlssg|fsr3?_?fg", re.I)
 _OFF = {"0", "false", "off", "no", "none", ""}
 
@@ -137,7 +138,7 @@ class Engine:
 
     async def tick(self) -> None:
         for appid, wait in list(self._waiting.items()):
-            if await asyncio.to_thread(detector.is_running, appid):
+            if await self._in_use(appid):
                 wait["seen"] = True
             elif wait["seen"] or time.monotonic() - wait["since"] > START_GRACE:
                 self._waiting.pop(appid, None)
@@ -148,17 +149,27 @@ class Engine:
                 if not await self.enqueue(appid, "retry"):
                     record["retry_at"] = 0
 
+    async def _in_use(self, appid: str) -> bool:
+        game = self.installed.get(appid)
+        if game:
+            return await asyncio.to_thread(detector.in_use, game, self.steam)
+        return await asyncio.to_thread(detector.is_running, appid)
+
     async def _refresh(self) -> None:
         self.steam = detector.steam_root(self.home)
-        self.installed = await asyncio.to_thread(detector.installed_games, self.steam)
+        other = await asyncio.to_thread(shortcuts.games, self.steam, self.home)
+        self.installed = other | await asyncio.to_thread(detector.installed_games, self.steam)
 
     async def watch_installs(self) -> None:
         await self._refresh()
         ready = {appid for appid, game in self.installed.items() if game.installed}
         if self.store.known is None:
-            self.store.known = ready
+            self.store.known = ready | {NON_STEAM}
             self.store.save()
             return
+        if NON_STEAM not in self.store.known:  # updated from a version that ignored these games
+            self.store.known |= {NON_STEAM, *(appid for appid in ready if self.installed[appid].shortcut)}
+            self.store.save()
         new = ready - self.store.known
         if new:
             self.store.known |= new
@@ -175,7 +186,7 @@ class Engine:
             self._missing[appid] = self._missing.get(appid, 0) + 1 if gone else 0
             if self._missing[appid] >= 2 and record.get("status") != "uninstalled":
                 self.store.known.discard(appid)
-                record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={})
+                record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], ran=False)
                 self.store.save()
 
     async def keys_changed(self) -> None:
@@ -207,7 +218,7 @@ class Engine:
             return
         if trigger == "close":
             await asyncio.sleep(SETTLE_SECONDS)
-        if await asyncio.to_thread(detector.is_running, appid):
+        if await self._in_use(appid):
             await self._wait_for_close(appid, trigger)
             return
         await self._stop_measuring(appid)  # this session still belongs to the old settings
@@ -248,7 +259,8 @@ class Engine:
     async def _optimize(self, game: detector.Game, trigger: str) -> None:
         appid = game.appid
         await self._set(
-            appid, name=game.name, library=str(game.library), status="working", message="Scanning config files"
+            appid, name=game.name, library=str(game.library), status="working", message="Scanning config files",
+            **({"ran": True} if trigger == "close" else {}),
         )
         self.hardware = await asyncio.to_thread(detector.detect_hardware)
         scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
@@ -275,57 +287,20 @@ class Engine:
                 scan.unreadable.insert(0, config.path.name)
                 continue
             unreal = config.ue_engine and context.allow_new_keys
-            if entries or unreal:
+            if unreal or any(map(patcher.is_editable, entries)):
                 files[config.id] = (config, data, text, encoding, bom)
                 described.append(prompt.describe_file(config.id, entries, unreal))
         if not files:
-            self._log.info(
-                "No config for %s: played=%s registry=%s unreadable=%s",
-                appid, scan.played, scan.registry, scan.unreadable[:5],
-            )
-            await self._set(appid, status="no_config", message=self._why_nothing(scan))
+            self._log.info("No config for %s: played=%s unreadable=%s", appid, scan.played, scan.unreadable[:5])
+            await self._advise(game, context, scan, trigger)
             return
         if not self.settings.ready():
             await self._set(appid, status="needs_key", message="Add an AI API key to optimize this game")
             return
 
-        # ---- research and ask
-        settings = self.settings
-        native = settings.google_search()
-
-        async def ask() -> tuple[list[search.Result], str, ai_client.Answer]:
-            results: list[search.Result] = []
-            if settings.web_search and not native:
-                results = await self._research(game)
-            await self._set(appid, message="Asking the AI")
-            request = prompt.build(game, self.hardware, context, described, results, native)
-            return results, request, await ai_client.complete(
-                settings, prompt.SYSTEM, request, schema=patcher.PLAN_SCHEMA, search=native
-            )
-
-        try:
-            results, request, answer = await ask()
-        except ai_client.SearchUnavailable:
-            self._log.info("Google Search is not available for this key, using free sources")
-            native = False
-            results, request, answer = await ask()
-        try:
-            plan = patcher.parse_plan(answer.text)
-        except patcher.PlanError as error:
-            self._log.info("Asking again, first answer was unusable: %s", error)
-            answer = await ai_client.complete(
-                settings,
-                prompt.SYSTEM,
-                f"{request}\n\nYour previous answer was rejected: {error}. Return only the JSON object.",
-                schema=patcher.PLAN_SCHEMA,
-                search=native,
-            )
-            plan = patcher.parse_plan(answer.text)
-        if native:
-            sources = answer.sources or (plan["sources"] if answer.searched else [])
-        else:
-            found = {result.domain for result in results}
-            sources = [s for s in dict.fromkeys(map(search.domain_of, plan["sources"])) if s in found]
+        plan, sources, cited = await self._ask(
+            game, context, described, prompt.SYSTEM, patcher.PLAN_SCHEMA, patcher.parse_plan
+        )
 
         # ---- validate and patch in memory
         changes, applied, rejected = [], [], []
@@ -343,7 +318,7 @@ class Engine:
             self._log.info("Rejected %s [%s]: %s", item["key"][:80], item["file"][:200], item["why"])
 
         # ---- write
-        if await asyncio.to_thread(detector.is_running, appid):
+        if await self._in_use(appid):
             await self._wait_for_close(appid, trigger)
             return
         if trigger != "manual" and not self.settings.auto_optimize:
@@ -360,8 +335,8 @@ class Engine:
             status="optimized",
             message="",
             summary=plan["summary"],
-            sources=sources[:8],
-            sources_cited=bool(answer.sources) or not native,
+            sources=sources,
+            sources_cited=cited,
             changes=applied,
             tuned=bool(applied) or self._tuned(record),
             rejected=len(rejected),
@@ -373,18 +348,74 @@ class Engine:
             retry_at=0,
         )
 
-    @staticmethod
-    def _why_nothing(scan: detector.Scan) -> str:
-        if not scan.played:
-            return (
-                "Start the game once, then close it. If you already did, "
-                "its settings are stored somewhere AutoOpt does not look yet."
+    async def _ask(self, game: detector.Game, context: patcher.Context, files: list[str], system: str, schema: dict, parse):
+        """Research and ask the AI. Returns its parsed answer, the sites used, and whether those are proven."""
+        settings = self.settings
+        native = settings.google_search()
+
+        async def ask() -> tuple[list[search.Result], str, ai_client.Answer]:
+            results: list[search.Result] = []
+            if settings.web_search and not native:
+                results = await self._research(game)
+            await self._set(game.appid, message="Asking the AI")
+            request = prompt.build(game, self.hardware, context, files, results, native)
+            return results, request, await ai_client.complete(settings, system, request, schema=schema, search=native)
+
+        try:
+            results, request, answer = await ask()
+        except ai_client.SearchUnavailable:
+            self._log.info("Google Search is not available for this key, using free sources")
+            native = False
+            results, request, answer = await ask()
+        try:
+            plan = parse(answer.text)
+        except patcher.PlanError as error:
+            self._log.info("Asking again, first answer was unusable: %s", error)
+            request += f"\n\nYour previous answer was rejected: {error}. Return only the JSON object."
+            answer = await ai_client.complete(settings, system, request, schema=schema, search=native)
+            plan = parse(answer.text)
+        if native:
+            sources = answer.sources or (plan["sources"] if answer.searched else [])
+        else:
+            found = {result.domain for result in results}
+            sources = [s for s in dict.fromkeys(map(search.domain_of, plan["sources"])) if s in found]
+        return plan, sources[:8], bool(answer.sources) or not native
+
+    async def _advise(self, game: detector.Game, context: patcher.Context, scan: detector.Scan, trigger: str) -> None:
+        """Nothing can be edited: look up which settings to choose in the game's own menu."""
+        appid, record = game.appid, self.store.games[game.appid]
+        reason = f"AutoOpt cannot edit {scan.unreadable[0][:60]}. " if scan.unreadable else ""
+        message = f"{reason}Choose these settings in the game's own graphics menu."
+        if not scan.played and not record.get("ran"):
+            await self._set(appid, status="no_config", message="Start the game once, then close it. AutoOpt continues by itself.")
+            return
+        if record.get("advice") and trigger != "manual":
+            await self._set(appid, status="advice", message=message)
+            return
+        if not self.settings.ready():
+            await self._set(appid, status="needs_key", message="Add an AI API key to optimize this game")
+            return
+        plan, sources, cited = await self._ask(
+            game, context, [], prompt.ADVICE_SYSTEM, patcher.ADVICE_SCHEMA, patcher.parse_advice
+        )
+        advice = []
+        for item in plan["settings"]:
+            try:
+                patcher.check(item["key"], "", item["new"], context)
+                advice.append(item)
+            except patcher.Reject as error:
+                self._log.info("Rejected advice %s: %s", item["key"], error)
+        common = {"failures": 0, "attempts": 0, "retry_at": 0, "time": patcher.now()}
+        if not advice:
+            await self._set(
+                appid, status="no_config", summary="", sources=[], **common,
+                message=f"{reason or 'No settings file found. '}No reliable recommendations found online either.",
             )
-        if scan.registry:
-            return "This game keeps its graphics settings in the Windows registry, which AutoOpt cannot edit yet."
-        if scan.unreadable:
-            return f"Found {scan.unreadable[0][:60]}, but AutoOpt cannot edit that format."
-        return "No settings file found. Change a graphics option in the game, close it, then press Optimize Now."
+            return
+        await self._set(
+            appid, toast=f"{game.name}: recommended settings are ready", status="advice", message=message, advice=advice,
+            summary=plan["summary"], sources=sources, sources_cited=cited, **common,
+        )
 
     async def _research(self, game: detector.Game) -> list[search.Result]:
         settings = self.settings
@@ -455,7 +486,7 @@ class Engine:
 
     async def restore(self, appid: str) -> dict:
         async with self._lock:
-            if await asyncio.to_thread(detector.is_running, appid):
+            if await self._in_use(appid):
                 return {"ok": False, "message": "Close the game first"}
             if appid not in self.installed:
                 await self._refresh()

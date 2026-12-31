@@ -1,14 +1,15 @@
 # AutoOpt AI
 
-A Decky Loader plugin that tunes each game's graphics config files for the best visuals **and** the best performance on your SteamOS device. Enter one AI API key; after that it works by itself.
+A Decky Loader plugin that tunes each game's graphics config files for the best visuals **and** the best performance on your SteamOS device. Enter one AI API key; after that it works by itself. If a game's settings cannot be edited from outside, it looks up which ones to choose in the game's own menu.
 
 ## How it works
 
 1. **Trigger.** You close a game, or a new game finishes installing and already has config files. Each game is optimized once. Games that were installed before the plugin are handled the next time you close them.
-2. **Scan.** It finds the game's text settings files (`.ini`, `.cfg`, `.json`, `.xml`, `.lsx`, `.mxml`, `.settings`, `.config`, `.sjson`, `.txt`, Unity's `prefs`) in the Proton prefix, the install folder and, for Linux versions, the home folder, and detects your device, CPU, graphics card, memory, display, and MAKO, OptiScaler, LSFG-VK or MultiFrameGen.
+2. **Scan.** It finds the game's settings: text files of any type (recognized by their content) in the Proton prefix, the install folder, Steam's `userdata` folder and, for Linux versions, the home folder, plus graphics values in the game's own Windows registry (many Unity games). It also detects your device, CPU, graphics card, memory, display, and MAKO, OptiScaler, LSFG-VK or MultiFrameGen.
 3. **Research.** With a paid Gemini key, Gemini uses Google Search. Free Gemini keys and all other providers get results from SteamDeckHQ, PCGamingWiki and ProtonDB, plus TinyFish, Tavily, Brave or DuckDuckGo.
 4. **Ask.** The AI returns strict JSON edits. Every edit is checked on the device; anything unsafe is dropped.
 5. **Back up, then write.** The original is stored first. Only the changed values are replaced, so comments and formatting stay the same.
+   - **Nothing to edit?** Some games use binary files or store settings online. For those, the panel shows **Recommended settings ready**: press **Show Settings** and choose them in the game's menu.
 6. **Measure.** It records the game's real frame rate before and after the changes and shows whether they helped.
 
 ## Install
@@ -18,6 +19,17 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 3. Choose **Developer > Install Plugin from ZIP** and pick the file.
 
 > Tested with Decky Loader 4.0.0 and a synthetic Steam library, not yet on a physical Steam Deck. Start with one single-player game.
+
+## Which games
+
+| Game | What happens |
+| --- | --- |
+| Steam game with a settings file or registry values | Optimized automatically |
+| Epic, GOG or Amazon through Heroic, Lutris games, and `.exe` files, if you added them to Steam | The same |
+| Any other PC game in your Steam library | You get a list of settings to choose in its menu |
+| A game the AI finds nothing reliable about | It says so instead of guessing |
+
+Emulated games and store launchers are left alone.
 
 ## Did it help? FPS before and after
 
@@ -87,9 +99,11 @@ These are each provider's everyday models, not the most expensive ones. If the l
 These are enforced in code, whatever the AI answers:
 
 - Never edits Steam files, launch options, `OptiScaler.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored.
-- Never writes while the game is running. If one file fails, all files of that game are rolled back.
+- Never writes while the game or its Wine process is running. If one file fails, all files of that game are rolled back.
 - Never touches the install folder of a game with anti-cheat.
 - Never changes resolution, window mode, language, controls, audio or account settings.
+- In the Windows registry, only graphics values of the game itself can be seen or changed. Many games keep progress there too, so a restore resets only the graphics values.
+- If several games share one Windows folder, its registry is left alone and only folders named after the game are searched.
 - New settings are added only to Unreal's per-user `Engine.ini`, and only from a short list of numeric console variables.
 - When an upscaler or frame generator is found: motion blur, film grain, chromatic aberration, depth of field and V-Sync are turned off, and in-game frame generation is turned off if an external one is present. If OptiScaler uses the game's own frame generation as its input, that stays available.
 - No FPS cap below your display's refresh rate.
@@ -98,8 +112,9 @@ These are enforced in code, whatever the AI answers:
 
 ## Limits
 
-- Steam games only, not non-Steam shortcuts.
-- Games that keep graphics settings in the Windows registry (many Unity games) or in binary files cannot be edited. They show "No editable graphics settings" with the reason.
+- Games started from outside Steam are not noticed. Add them to Steam first.
+- Settings in binary files, encrypted files or on a server cannot be edited. Those games get recommendations instead.
+- Some games reset their files or ignore registry values at startup. The FPS comparison shows whether the changes had an effect.
 - Named options such as `DepthOfField=High` are only turned off when the AI knows the right word for that game.
 - The plugin reports slower results but does not undo them by itself. Use **Restore Original Backup**.
 - Each game is optimized once. After docking to a different display, press **Re-Optimize Now**.
@@ -126,6 +141,7 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `main.py` | Methods called by the UI |
 | `py_modules/autoopt/engine.py` | Triggers, queue and the optimization pipeline |
 | `py_modules/autoopt/detector.py` | Steam libraries, hardware, config files, plugin stack |
+| `py_modules/autoopt/shortcuts.py` | Non-Steam games: Heroic, Lutris and plain `.exe` |
 | `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
 | `py_modules/autoopt/search.py` | Web research |
 | `py_modules/autoopt/ai_client.py` | AI providers |

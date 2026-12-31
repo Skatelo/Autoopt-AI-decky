@@ -59,7 +59,8 @@ def _read_vdf(path: Path) -> dict:
 
 
 def steam_root(home: Path) -> Path:
-    for relative in (".local/share/Steam", ".steam/steam", ".steam/root"):
+    flatpak = ".var/app/com.valvesoftware.Steam/.local/share/Steam"
+    for relative in (".local/share/Steam", ".steam/steam", ".steam/root", flatpak):
         if (home / relative / "steamapps").is_dir():
             return home / relative
     return home / ".local/share/Steam"
@@ -86,9 +87,14 @@ class Game:
     appid: str
     name: str
     library: Path
-    install_dir: Path
+    install_dir: Path | None  # None: only the Windows folder of a non-Steam game is known
     installed: bool
     buildid: str = ""
+    # Only for games added to Steam from elsewhere:
+    shortcut: bool = False
+    prefix: Path | None = None  # its Windows folder, if that is not Steam's own
+    shared: bool = False  # other games live in that Windows folder too
+    options: str = ""  # its launch options
 
 
 _TOOL_NAMES = re.compile(
@@ -135,6 +141,28 @@ def running_games(proc: Path = Path("/proc")) -> set[str]:
 
 def is_running(appid: str, proc: Path = Path("/proc")) -> bool:
     return appid in running_games(proc)
+
+
+def wine_running(prefix: Path, proc: Path = Path("/proc")) -> bool:
+    """Is this Windows folder in use? Wine holds the registry in memory and overwrites the file when it exits."""
+    try:
+        info = prefix.stat()
+    except OSError:
+        return False
+    # Every Wine server works in a folder named after the device and inode of its Windows folder.
+    wanted = f"server-{info.st_dev:x}-{info.st_ino:x}"
+    for entry in proc.iterdir():
+        if entry.name.isdigit():
+            try:
+                if (entry / "comm").read_text().startswith("wineserver") and (
+                    os.path.basename(os.readlink(entry / "cwd")) == wanted
+                ):
+                    return True
+            except PermissionError:
+                return True  # a Wine server that hides what it serves
+            except OSError:
+                continue
+    return False
 
 
 def launch_options(root: Path, appid: str) -> str:
@@ -276,12 +304,16 @@ def detect_hardware(
 # ---------------------------------------------------------------- config files
 
 _PLAIN_SUFFIXES = {".ini", ".cfg", ".json", ".settings", ".mxml"}
-# Also used for save games, notes and shipped game data, so these need a telling name
-# and are only accepted in the player's own folders.
-_LOOSE_SUFFIXES = {".xml", ".lsx", ".config", ".sjson", ".txt"}
+# Any other ending is also used for save games, notes and shipped game data, so those files need a
+# telling name and are only accepted in the player's own folders. Never accepted: programs, logs, archives, media.
+_FOREIGN_SUFFIXES = set(
+    ".exe .dll .so .sys .bin .bat .cmd .ps1 .vbs .js .mjs .py .pyc .sh .jar .class .lnk .url .desktop .reg .vdf .acf "
+    ".log .bak .old .orig .tmp .dmp .pdb .zip .7z .rar .gz .pak .ucas .utoc .cache .html .htm .css .md .pdf .csv "
+    ".png .jpg .jpeg .bmp .dds .tga .ico .gif .webp .mp4 .webm .bik .wav .ogg .mp3 .wem .ttf .otf".split()
+)
 _SETTINGS_NAME = re.compile(r"graphic|video|display|setting|config|option|pref|^attributes\.|^system\.", re.I)
 _OTHER_SETTINGS = re.compile(r"graphic|setting|config|option|pref", re.I)  # only named in a message
-_UNITY_PREFS = "prefs"  # Unity's settings file on Linux has no extension
+REGISTRY = "user.reg"
 # Files that belong to other tools. Never edited, never even offered to the AI.
 _PROTECTED_NAMES = re.compile(
     r"^(optiscaler|nvngx|fakenvapi|helixsr|dlsstweaks|dlss-enabler|dxvk|vkd3d|vkbasalt|reshade|"
@@ -315,8 +347,10 @@ _ANTICHEAT = re.compile(r"^(easyanticheat|eac_|eosac|battleye|beclient|beservice
 
 def is_protected(path: Path) -> bool:
     """True for anything outside the plain-text game configs this plugin may edit."""
+    if path == Path(REGISTRY):
+        return False
     return (
-        (path.suffix.lower() not in _PLAIN_SUFFIXES | _LOOSE_SUFFIXES and path.name != _UNITY_PREFS)
+        path.suffix.lower() in _FOREIGN_SUFFIXES
         or bool(_PROTECTED_NAMES.match(path.name))
         or any(_PROTECTED_PARTS.match(part) for part in path.parts[:-1])
     )
@@ -324,7 +358,7 @@ def is_protected(path: Path) -> bool:
 
 @dataclass
 class ConfigFile:
-    label: str  # "prefix", "install" or "home"
+    label: str  # "prefix", "install", "home", "userdata" or "registry"
     root: Path
     relative: str
     score: int = 0
@@ -350,7 +384,6 @@ class Scan:
     optiscaler: list[Path] = field(default_factory=list)
     anticheat: bool = False
     played: bool = False  # the game has been started at least once
-    registry: bool = False  # it keeps graphics settings in the Windows registry
     unreadable: list[str] = field(default_factory=list)  # settings files in a format nobody can patch safely
 
 
@@ -358,9 +391,16 @@ def _plain(name: str) -> str:
     return re.sub(r"[\W_]", "", name).lower()
 
 
-def native_folders(game: Game, home: Path) -> list[Path]:
-    """Where a Linux version keeps its settings: folders in the home directory named after the game."""
-    names = {_plain(game.name), _plain(game.install_dir.name)} - {""}
+def _names(game: Game) -> set[str]:
+    """What folders of this game may be called: its title, its install folder, or Unreal's project name."""
+    names = {game.name}
+    if game.install_dir:
+        names |= {game.install_dir.name, *(path.parent.name for path in game.install_dir.glob("*/Binaries"))}
+    return {_plain(name) for name in names} - {"", "engine"}
+
+
+def _named_folders(top: Path, bases: tuple[str, ...], names: set[str]) -> list[Path]:
+    """Folders called like the game, either directly in a base folder or inside one named after the studio."""
     found = []
 
     def look(folder: Path, deeper: int) -> None:
@@ -374,43 +414,83 @@ def native_folders(game: Game, home: Path) -> list[Path]:
             elif deeper and name not in ("Steam", "unity3d", "godot"):
                 look(folder / name, deeper - 1)
 
-    # Either directly or inside a folder named after the studio.
-    for base in (".config", ".config/unity3d", ".local/share", ".local/share/godot/app_userdata"):
-        look(home / base, 1)
+    for base in bases:
+        look(top / base, 1)
     return found
 
 
-_SYSTEM_KEYS = re.compile(r"^software\\\\(wine|microsoft|classes|valve|khronos|policies|wow6432node)\b", re.I)
+def native_folders(game: Game, home: Path) -> list[Path]:
+    """Where a Linux version keeps its settings: folders in the home directory named after the game."""
+    bases = (".config", ".config/unity3d", ".local/share", ".local/share/godot/app_userdata")
+    return _named_folders(home, bases, _names(game))
 
 
-def registry_settings(prefix: Path) -> bool:
-    """Does the game store graphics settings in the registry? Read only."""
-    section_ok = False
-    try:
-        with open(prefix / "user.reg", encoding="utf-8", errors="replace") as file:
-            for line in file:
-                if line.startswith("["):
-                    section_ok = line[1:].lower().startswith("software\\\\") and not _SYSTEM_KEYS.match(line[1:])
-                elif section_ok and line.startswith('"'):
-                    name = _plain(line[1:].partition('"')[0])
-                    if "graphic" in name or any(word in name for word in _GRAPHICS_WORDS):
-                        return True
-    except OSError:
-        pass
-    return False
+_WORDS = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+
+
+def words(name: str) -> str:
+    return " ".join(_WORDS.findall(name)).lower()
+
+
+_REGISTRY_LINE = re.compile(r'^(?:\[(?P<section>[^\r\n]*)\][^\]\r\n]*|"(?P<name>[^"\\\r\n]+)"=(?P<value>[^\r\n]*))$', re.M)
+_SYSTEM_KEYS = re.compile(r"^software/(wine|microsoft|classes|valve|khronos|policies|wow6432node)(/|$)", re.I)
+_REGISTRY_FOLDER = re.compile(r"^(graphics?|video|display|render(ing|er)?)( ?(settings|options|quality))?$")
+_REGISTRY_NAME = re.compile(
+    r"graphics|quality|shadow|texture|aniso|\bv ?sync|anti ?alias|\b(ms|fx|sm|t)aa\b|motion ?blur|\bbloom\b|\bfog\b|"
+    r"volumetric|reflection|frame ?rate|\bfps\b|(view|draw) ?distance|foliage|\bgrass\b|\blod\b|occlusion|\bss(ao|r)\b|"
+    r"\bdlss|\bfsr|\bxess|upscal|ray ?trac|shader|particle|post ?process|depth ?of ?field|tessell|render ?scale|"
+    r"chromatic|film ?grain|lens ?flare|frame ?gen"
+)
+
+
+def registry_lines(text: str):
+    """Every graphics value of a Wine registry file: section, name, and the match of its line."""
+    section = ""
+    for line in _REGISTRY_LINE.finditer(text):
+        if line["section"] is not None:
+            section = line["section"].replace("\\\\", "/")
+        elif registry_setting(section, line["name"]):
+            yield section, line["name"], line
+
+
+def registry_setting(section: str, name: str) -> bool:
+    """Is this registry value about graphics? Everything else, such as save games, must stay invisible."""
+    if not section.lower().startswith("software/") or _SYSTEM_KEYS.match(section):
+        return False
+    return bool(_REGISTRY_FOLDER.match(words(section.rpartition("/")[2])) or _REGISTRY_NAME.search(words(name)))
+
+
+def _registry_has_settings(prefix: Path) -> bool:
+    return any(registry_lines(_read(prefix / REGISTRY)))
+
+
+def windows_folder(game: Game, root: Path) -> Path | None:
+    """The game's Proton or Wine folder. Proton keeps it in the game's library or the main one."""
+    own = [library / "steamapps/compatdata" / game.appid / "pfx" for library in (game.library, root)]
+    return next((path for path in ([game.prefix] if game.prefix else own) if (path / "drive_c/users").is_dir()), None)
+
+
+def in_use(game: Game, root: Path) -> bool:
+    """Nothing may be written while the game, or Wine on its behalf, can still overwrite it."""
+    windows = windows_folder(game, root)
+    return is_running(game.appid) or bool(windows and wine_running(windows))
 
 
 def config_roots(game: Game, root: Path, home: Path) -> dict[str, Path]:
-    """Folders that may be edited. Proton prefixes live in the game's library or the main one."""
+    """Folders that may be edited."""
     roots = {}
-    for library in (game.library, root):
-        user = library / "steamapps/compatdata" / game.appid / "pfx/drive_c/users/steamuser"
-        if user.is_dir():
-            roots["prefix"] = user
-            break
-    if game.install_dir.is_dir():
+    windows = windows_folder(game, root)
+    if windows:
+        users = [path for path in sorted((windows / "drive_c/users").iterdir()) if path.name != "Public" and path.is_dir()]
+        users.sort(key=lambda path: path.name != "steamuser")
+        if users:
+            roots["prefix"] = users[0]
+        if not game.shared:
+            roots["registry"] = windows
+    if game.install_dir and game.install_dir.is_dir():
         roots["install"] = game.install_dir
     roots["home"] = home  # only the folders from native_folders() are ever searched
+    roots["userdata"] = root / "userdata"  # only this game's "local" folder; "remote" belongs to Steam Cloud
     return roots
 
 
@@ -421,15 +501,25 @@ def safe_target(root: Path, path: Path) -> bool:
     return os.path.realpath(path) == os.path.join(os.path.realpath(root), os.path.relpath(path, root))
 
 
+_BINARY = re.compile(rb"[\0-\x08\x0e-\x1a\x1c-\x1f]")
+
+
+def is_text(data: bytes) -> bool:
+    # Elden Ring writes UTF-16 XML without a byte order mark.
+    return data.startswith((b"\xff\xfe", b"\xfe\xff", b"<\0")) or not _BINARY.search(data)
+
+
 def _score(path: Path, label: str) -> int:
     try:
         size = path.stat().st_size
         if size > MAX_CONFIG_BYTES or (size == 0):
             return 0
-        text = path.read_bytes().replace(b"\0", b"").decode("latin-1").lower()
+        data = path.read_bytes()
     except OSError:
         return 0
-    compact = re.sub(r"[\s_\-.]", "", text)
+    if not is_text(data):
+        return 0
+    compact = re.sub(r"[\s_\-.]", "", data.replace(b"\0", b"").decode("latin-1").lower())
     hits = sum(word in compact for word in _GRAPHICS_WORDS)
     unreal = label == "prefix" and bool(_UE_ENGINE.search(path.as_posix()))
     if hits < 3 and not unreal:
@@ -439,19 +529,26 @@ def _score(path: Path, label: str) -> int:
 
 def _may_hold_settings(name: str, label: str) -> bool:
     suffix = Path(name).suffix.lower()
-    if name == _UNITY_PREFS:
-        return label == "home"
-    return suffix not in _LOOSE_SUFFIXES or (label != "install" and bool(_SETTINGS_NAME.search(name)))
+    if suffix in _FOREIGN_SUFFIXES:
+        return False
+    return suffix in _PLAIN_SUFFIXES or (label != "install" and bool(_SETTINGS_NAME.search(name)))
 
 
 def scan_game(game: Game, root: Path, home: Path) -> Scan:
     """Walk the game's folders once, collecting everything later steps need."""
     result = Scan()
     roots = config_roots(game, root, home)
-    places = [(label, base, base) for label, base in roots.items() if label != "home"]
-    places += [("home", home, folder) for folder in native_folders(game, home)]
+    places = [("install", game.install_dir, game.install_dir)] if "install" in roots else []
     if "prefix" in roots:
-        result.registry = registry_settings(roots["prefix"].parents[2])
+        user = roots["prefix"]
+        result.played = not game.shared
+        bases = ("AppData/Local", "AppData/LocalLow", "AppData/Roaming", "Documents", "Documents/My Games", "Saved Games")
+        folders = _named_folders(user, bases, _names(game)) if game.shared else [user]
+        places += [("prefix", user, folder) for folder in folders]
+    places += [("home", home, folder) for folder in native_folders(game, home)]
+    places += [("userdata", roots["userdata"], path) for path in sorted(roots["userdata"].glob(f"*/{game.appid}/local"))]
+    if "registry" in roots and _registry_has_settings(roots["registry"]):
+        result.configs.append(ConfigFile("registry", roots["registry"], REGISTRY, 100))
     for label, base, top in places:
         result.played |= label != "install"
         budget = MAX_WALK_ENTRIES
@@ -473,14 +570,11 @@ def scan_game(game: Game, root: Path, home: Path) -> Scan:
                 path = here / name
                 if not _may_hold_settings(name, label):
                     continue
-                if (
-                    label != "install" and _OTHER_SETTINGS.search(name)
-                    and path.suffix.lower() not in _PLAIN_SUFFIXES | _LOOSE_SUFFIXES and name != _UNITY_PREFS
-                ):
-                    result.unreadable.append(name)
                 if unreal_defaults or is_protected(path.relative_to(base)) or not safe_target(base, path):
                     continue
                 score = _score(path, label)
+                if not score and label != "install" and path.suffix.lower() not in _PLAIN_SUFFIXES and _OTHER_SETTINGS.search(name):
+                    result.unreadable.append(name)
                 if score:
                     result.configs.append(ConfigFile(label, base, str(path.relative_to(base)), score))
             dirs[:] = [] if depth >= 10 or budget <= 0 else sorted(d for d in dirs if not _SKIP_DIRS.match(d))
@@ -528,7 +622,7 @@ def _optiscaler_framegen(files: list[Path]) -> str:
 
 def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Scan) -> list[dict]:
     """Which upscalers / frame generators are present, and which are wired to this game."""
-    options = launch_options(root, game.appid)
+    options = game.options if game.shortcut else launch_options(root, game.appid)
     plugins = _decky_plugins(decky_home)
     stack = []
 

@@ -1,5 +1,6 @@
 """Settings files other than .ini, .cfg and .json. The samples are shortened copies of real files."""
 import asyncio
+import json
 import logging
 
 import pytest
@@ -204,20 +205,6 @@ def test_elden_ring_file_is_optimized_and_restored_byte_for_byte(rig, bare, labe
     assert asyncio.run(rig.engine.restore(APPID))["ok"] and path.read_bytes() == original
 
 
-def test_the_message_says_why_nothing_was_found(rig, bare):
-    assert run(rig)["message"].startswith("No settings file found")
-    bare.write(bare.user / "Documents/Game/intro video.mp4", "x")
-    assert run(rig)["message"].startswith("No settings file found")
-    bare.write(bare.user / "Documents/Game/settings.dat", "x")
-    assert "settings.dat" in run(rig)["message"]
-    registry = bare.user.parents[2] / "user.reg"
-    bare.write(registry, '[Software\\\\Wine\\\\Fonts] 1\n"ShaderQuality"=dword:1\n')
-    assert "registry" not in run(rig)["message"]
-    bare.write(registry, '[Software\\\\Studio\\\\Game] 1\n#time=1\n"ShadowQuality_h12"=dword:1\n')
-    record = run(rig)
-    assert record["status"] == "no_config" and "Windows registry" in record["message"] and not rig.web.calls
-
-
 def test_a_game_that_never_ran_says_so(rig, bare):
     import shutil
 
@@ -229,6 +216,10 @@ def test_a_damaged_settings_file_is_named_and_left_alone(rig, bare):
     path = bare.user / "Documents/Game/settings.xml"
     bare.write(path, NO_MANS_SKY.replace("</Data>", ""))
     before = path.read_bytes()
+    tips = json.dumps({"settings": [{"name": "Shadows", "value": "Low", "reason": ""}], "summary": "", "sources": []})
+    answer = gemini([])
+    answer["steps"][0]["content"][0]["text"] = tips
+    rig.web.routes["generativelanguage"] = answer
     record = run(rig)
-    assert record["status"] == "no_config" and "Found settings.xml" in record["message"]
-    assert path.read_bytes() == before and not rig.web.calls
+    assert record["status"] == "advice" and "cannot edit settings.xml" in record["message"]
+    assert path.read_bytes() == before

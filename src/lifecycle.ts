@@ -19,6 +19,17 @@ interface SteamClientSubset {
 
 const report = (error: unknown) => console.error("[AutoOpt AI]", error);
 
+/** For non-Steam games, a launch carries the 64-bit game ID, which holds the AppID in its upper half. */
+export function toAppId(id: string | number): string {
+  try {
+    const value = BigInt(id);
+    // Steam may also report the 32-bit ID of a non-Steam game as a negative number.
+    return (value > 0xffffffffn ? value >> 32n : BigInt.asUintN(32, value)).toString();
+  } catch {
+    return String(id);
+  }
+}
+
 /**
  * Tell the backend when a game closes.
  *
@@ -40,7 +51,7 @@ export function watchGames(): () => void {
 
   hook(() =>
     client?.Apps?.RegisterForGameActionStart?.((actionId, appId, action) => {
-      if (action === "LaunchApp") launches.set(actionId, String(appId));
+      if (action === "LaunchApp") launches.set(actionId, toAppId(appId));
     }),
   );
   hook(() =>
@@ -52,7 +63,7 @@ export function watchGames(): () => void {
   );
   hook(() =>
     client?.GameSessions?.RegisterForAppLifetimeNotifications?.((event) => {
-      if (!event.bRunning && event.unAppID) gameClosed(String(event.unAppID)).catch(report);
+      if (!event.bRunning && event.unAppID) gameClosed(toAppId(event.unAppID)).catch(report);
     }),
   );
 

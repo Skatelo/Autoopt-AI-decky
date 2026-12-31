@@ -11,6 +11,7 @@ export type Status =
   | "optimized"
   | "restored"
   | "no_config"
+  | "advice"
   | "needs_key"
   | "skipped"
   | "error"
@@ -53,6 +54,8 @@ export interface GameRecord {
   stack?: StackItem[];
   sources?: string[];
   changes?: Change[];
+  /** Settings to choose in the game's own menu, for games that cannot be edited. */
+  advice?: Pick<Change, "key" | "new" | "reason">[];
   fps?: FpsReport | null;
   time?: number;
   has_backup?: boolean;
