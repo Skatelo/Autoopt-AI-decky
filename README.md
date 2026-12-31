@@ -78,6 +78,22 @@ Switch on **Show FPS on Screen** at the top of the panel. It turns on the FPS co
 - Steam remembers the setting. It is the same one as in the **Performance** tab of the Quick Access Menu, where levels 2 to 4 add graphics card, processor and power. A level you chose there is kept until you switch the counter off.
 - It needs Game Mode. AutoOpt's own measuring works with or without the counter, and the AI does not see it in its pictures of the game.
 
+## Hidden cores
+
+The **Hidden Cores** section checks whether anything on this PC is switched off and could be turned on: disabled CPU threads, multithreading, disabled graphics cores, and a graphics card running with fewer PCIe lanes than its slot offers.
+
+- **CPU:** reports threads that are offline or multithreading (SMT) that is switched off, with where to turn it on (usually the BIOS). Cores that modern CPUs leave out are burnt off at the factory, and no software can switch them on.
+- **NVIDIA graphics:** names the card's family and whether its disabled cores can be reached.
+  - RTX 20 and GTX 16: the free, open-source [nv-uefi-unlocker](https://github.com/physicsdolphin/nv-uefi-unlocker) can switch on whole TPCs and GPCs. Reported: RTX 2060 (TU104 build) 30 to 44 SMs, GTX 1650 (TU106 build) 14 to 36 SMs.
+  - RTX 40: it can switch on healthy left-off SM blocks on some cards (RTX 4080 76 to 80 SMs, RTX 4050 laptop 20 to 24 SMs). Measured gains are usually 0 to 3%.
+  - RTX 30 and RTX 50: no way to switch cores on is known.
+- **AMD:** the BC-250 APU can gain 40 compute units (from 24) and 8 CPU cores (from 6) with [bc250-cu-live-manager](https://github.com/WinnieLV/bc250-cu-live-manager). Radeon cards and the Steam Deck's chip have no known unlock.
+- **PCIe link:** a card running at x4 or x8 of an x16 slot is flagged; reseating or moving it to a faster slot fixes it.
+
+**The plugin cannot switch graphics cores on by itself.** It runs before the graphics driver loads, from a USB stick at boot (or, on the BC-250, with root), which a user-space plugin cannot do. It has to be done again after every boot, it can mean turning Secure Boot off, and a core that was switched off because it is faulty can crash games. A full power-off restores the card. On a Steam Deck these tools do not apply.
+
+Sources: [nv-uefi-unlocker README and compatibility table](https://github.com/physicsdolphin/nv-uefi-unlocker/blob/main/docs/compatibility.en.md), [Tom's Hardware on the RTX 40 core unlock](https://www.tomshardware.com/pc-components/gpus/free-tool-unlocks-disabled-cuda-cores-on-rtx-40-series-gpus-without-a-vbios-flash-rtx-4080-hits-rtx-4080-super-core-count-while-rtx-4050-laptop-gains-20-percent-more-cores), [RigSight's test summary](https://rigsight.app/blog/unlock-rtx-40-cuda-cores), [BC-250 CU Live Manager](https://github.com/WinnieLV/bc250-cu-live-manager).
+
 ## Did it help? FPS before and after
 
 The plugin measures while you play and compares the original settings with the optimized ones: average FPS and the 1% low (the slowest 1% of frames, which you feel as stutter). There is nothing to turn on.

@@ -514,6 +514,28 @@ function Content() {
         </PanelSectionRow>
       </PanelSection>
 
+      <PanelSection title="Hidden Cores">
+        {(state.cores?.findings ?? []).map((finding) => (
+          <PanelSectionRow key={finding.label}>
+            <Field
+              focusable
+              label={finding.label}
+              description={finding.detail || undefined}
+              bottomSeparator={finding.url ? "none" : "standard"}
+            />
+          </PanelSectionRow>
+        ))}
+        {(state.cores?.findings ?? [])
+          .filter((finding, index, all) => finding.url && all.findIndex((item) => item.url === finding.url) === index)
+          .map((finding) => (
+            <PanelSectionRow key={finding.url}>
+              <ButtonItem layout="below" onClick={() => Navigation.NavigateToExternalWeb(finding.url)}>
+                {finding.url.includes("nv-uefi") ? "Open nv-uefi-unlocker on GitHub" : "Open bc250-cu-live-manager on GitHub"}
+              </ButtonItem>
+            </PanelSectionRow>
+          ))}
+      </PanelSection>
+
       <PanelSection title="Game">
         {game ? (
           <>

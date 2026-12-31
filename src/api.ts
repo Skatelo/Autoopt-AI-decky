@@ -83,6 +83,7 @@ export interface PluginState {
   };
   default_models: Record<Provider, string>;
   hardware: { model?: string; name?: string; gpu?: string; refresh_hz?: number };
+  cores: { findings: CoreFinding[] };
   games: GameRecord[];
   last: string;
   busy: string;
@@ -98,6 +99,13 @@ export interface KeyForm {
   base_url: string;
   search_provider: SearchProvider;
   search_key: string;
+}
+
+export interface CoreFinding {
+  state: "on" | "possible" | "none" | "blocked";
+  label: string;
+  detail: string;
+  url: string;
 }
 
 export interface Result {

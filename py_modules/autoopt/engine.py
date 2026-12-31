@@ -7,7 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import ai_client, detector, fps, menu, patcher, prompt, screen, search, shortcuts
+from . import ai_client, cores, detector, fps, menu, patcher, prompt, screen, search, shortcuts
 from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
@@ -783,6 +783,7 @@ class Engine:
             "settings": self.settings.public(),
             "default_models": ai_client.current_models(),
             "hardware": self.hardware,
+            "cores": cores.report(),
             "games": games,
             "last": self.store.last,
             "busy": self.busy,
