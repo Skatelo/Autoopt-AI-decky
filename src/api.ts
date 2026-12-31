@@ -53,6 +53,8 @@ export interface GameRecord {
   message?: string;
   summary?: string;
   stack?: StackItem[];
+  /** Tips against ghosting with a frame generator. */
+  picture?: string[];
   sources?: string[];
   changes?: Change[];
   /** Settings to choose in the game's own menu, for games that cannot be edited. */

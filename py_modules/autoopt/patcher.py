@@ -378,16 +378,24 @@ class Context:
     refresh_hz: int = 60
     pool_limit_mb: int = 2048
     allow_new_keys: bool = True
+    own_framegen: bool = False  # the game's own frame generation is on
+    pixels: int = 0  # of the screen, 0 if unknown
+
+    @property
+    def layered(self) -> bool:
+        """Is a tool at work in this game? One that is only installed is no reason to change anything."""
+        return any(item["active"] and (item["frame_gen"] or item["upscaler"]) for item in self.stack)
 
     @property
     def external_framegen(self) -> bool:
-        layered = any(item["frame_gen"] and item["id"] != "optiscaler" for item in self.stack)
-        return layered or any(item["fg_input"] == "upscaler" for item in self.stack)
+        tools = [item for item in self.stack if item["active"]]
+        layered = any(item["frame_gen"] and item["id"] not in ("optiscaler", "multiframegen") for item in tools)
+        return layered or any(item["fg_input"] == "upscaler" for item in tools)
 
     @property
     def framegen_is_input(self) -> bool:
         """OptiScaler converts the game's own frame generation, so that must stay available."""
-        return not self.external_framegen and any(item["fg_input"] for item in self.stack)
+        return not self.external_framegen and any(item["fg_input"] for item in self.stack if item["active"])
 
     @property
     def optiscaler(self) -> bool:
@@ -398,6 +406,8 @@ _FRAMEGEN = re.compile(r"frame ?gen|dlss ?g\b|dlss ?fg|fsr( ?\d)? ?fg|xe ?fg|fra
 _GHOSTING = re.compile(
     r"motion ?blur|film ?grain|\bgrain(?! ?quant)|chromatic ?aberr|color ?fringe|depth ?of ?field|\bdof\b"
 )
+_BLUR = re.compile(r"motion ?blur")
+_ULTRA = re.compile(r"\bultra ?perf")
 _VSYNC = re.compile(r"\bv ?sync|vertical ?sync")
 _FPS_CAP = re.compile(
     r"(frame ?rate|\bfps|frames?) ?(limit|cap\b)|(max|limit|target|cap) ?(fps|frame ?rate)|frame ?limit"
@@ -524,11 +534,16 @@ def check(name: str, old: str, new: str, context: Context) -> None:
             raise Reject("external frame generation is in use")
         if context.framegen_is_input and not active:
             raise Reject("OptiScaler needs the game's frame generation")
-    elif context.stack and (_GHOSTING.search(label) or _VSYNC.search(label)):
+    elif context.layered and (_GHOSTING.search(label) or _VSYNC.search(label)):
         if active:
             raise Reject("conflicts with the detected upscaler or frame generator")
+    elif context.own_framegen and _BLUR.search(label):
+        if active:
+            raise Reject("generated frames smear motion blur")
     elif context.optiscaler and _UPSCALER.search(label) and not active:
         raise Reject("OptiScaler needs the game's upscaler")
+    if 0 < context.pixels < 3840 * 2160 and _ULTRA.search(words(new)):
+        raise Reject("too few pixels for a clean picture below 4K")
     cap = re.match(r"\s*(\d+(?:\.\d+)?)\s*(?:fps|hz)?\s*$", new, re.I)  # menus say "40 FPS"
     if cap and _FPS_CAP.search(label) and 1 < float(cap[1]) < context.refresh_hz:
         raise Reject("FPS cap below the display refresh rate")
@@ -542,15 +557,26 @@ def check(name: str, old: str, new: str, context: Context) -> None:
             raise Reject("outside Unreal's 0-4 scalability range")
 
 
+def framegen_on(entry: Entry) -> bool:
+    """Is this the switch of the game's own frame generation, and is it on?"""
+    label, value = words(entry.name), entry.value.strip()
+    if not _FRAMEGEN.search(label) or re.search(r"support|available|warn|allow", label) or not is_editable(entry):
+        return False
+    return _wants_off(entry.name) and (as_bool(value) is True or bool(_NUMBER.match(value)) and float(value) > 1)
+
+
 def forced_value(entry: Entry, options: list[str], context: Context) -> str | None:
     """The value a conflicting setting must have, or None if there is nothing to enforce."""
     label = words(entry.name)
-    if not context.stack or _NEVER.search(label):
+    if _NEVER.search(label):
         return None
     if _FRAMEGEN.search(label):
-        if not context.external_framegen:
-            return None
-    elif not (_GHOSTING.search(label) or _VSYNC.search(label)):
+        wrong = context.external_framegen
+    elif context.layered:
+        wrong = _GHOSTING.search(label) or _VSYNC.search(label)
+    else:
+        wrong = context.own_framegen and _BLUR.search(label)
+    if not wrong:
         return None
     if options:
         value = next((option for option in options if as_bool(option) is False), entry.value)
@@ -616,7 +642,7 @@ def patch_text(text: str, filename: str, edits: list[dict], context: Context, un
     for entry in entries:
         value = forced_value(entry, options_for(entry, entries), context)
         if value is not None:
-            changes[entry.start] = (entry, value, "Prevents conflicts with the detected upscaler / frame generator")
+            changes[entry.start] = (entry, value, "Prevents ghosting with the upscaler / frame generator in use")
 
     # Where a config also stores the position of the chosen option, keep both in step.
     for entry, value, _ in list(changes.values()):

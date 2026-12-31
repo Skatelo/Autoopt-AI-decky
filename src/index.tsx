@@ -180,6 +180,11 @@ function GameCard({ game, usable, measuring, problem }: { game: GameRecord; usab
             ))}
           </div>
         )}
+        {game.picture?.map((tip) => (
+          <div key={tip} style={{ color: "#e5b143", fontSize: 12, marginTop: 4 }}>
+            Cleaner picture: {tip}
+          </div>
+        ))}
         {game.summary && <div style={{ ...small, marginTop: 4 }}>{game.summary}</div>}
         {!!game.sources?.length && <div style={{ ...small, marginTop: 4 }}>Sources: {game.sources.join(", ")}</div>}
       </div>

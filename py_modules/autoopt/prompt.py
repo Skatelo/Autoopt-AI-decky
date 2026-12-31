@@ -117,14 +117,32 @@ def describe_file(config_id: str, entries: list[Entry], unreal: bool) -> str:
 
 
 def stack_rules(context: Context) -> list[str]:
-    if not context.stack:
-        return ["No external upscaler or frame generator detected. In-game upscaling may be tuned if present."]
     rules = [
+        "CLEAN PICTURE: an upscaler builds each frame from earlier ones, so it ghosts when it gets few pixels or few frames. If the "
+        "game's upscaler is on, prefer Quality, then Balanced; Performance only if the FPS goal cannot be reached otherwise. Never "
+        "Ultra Performance below 4K. Lower expensive effects before the upscaler's quality.",
+        "Never switch the game's temporal anti-aliasing or motion vectors off while an upscaler is on: it needs them. Sharpen once: if "
+        "the upscaler sharpens, extra sharpening filters go off, because halos look like ghosting.",
+    ]
+    if not context.layered:
+        rules.insert(0, "No external upscaler or frame generator is in use for this game. In-game upscaling may be tuned if present.")
+        if context.own_framegen:
+            rules.append(
+                "The game's own frame generation is on. Keep it on, turn OFF motion blur, and aim for at least 40, better 60 FPS "
+                "before generated frames: fewer real frames mean more ghosting."
+            )
+        else:
+            rules.append("Do not switch frame generation on: it needs a high frame rate to look clean, and that is the player's choice.")
+        return rules
+    rules += [
         "Turn OFF motion blur, film grain, chromatic aberration and depth of field (they cause ghosting).",
         "Turn OFF in-game V-Sync; the compositor or frame generator handles pacing.",
     ]
     if context.external_framegen:
-        rules.append("Turn OFF in-game frame generation; an external frame generator is present.")
+        rules.append(
+            "Turn OFF in-game frame generation; an external frame generator is in use. It needs at least 40, better 60 real FPS to look "
+            "clean, and some graphics power for itself."
+        )
     if context.framegen_is_input:
         rules.append("Leave in-game frame generation as it is; OptiScaler uses it as input.")
     if context.optiscaler:
@@ -170,9 +188,15 @@ def driver_options(names: list[str]) -> str:
     return "DRIVER OPTIONS for this graphics card. Choose only what fits this game; most games need none:\n" + "\n".join(lines)
 
 
-def play_test(meter: Meter, verdict: str, record: dict) -> str:
+def play_test(meter: Meter, verdict: str, record: dict, multiplier: int = 1) -> str:
     """The best evidence there is: how the game really ran here."""
-    text = f"PLAY TEST of this game on this machine, with its settings as they are now: {meter}. {_TEST_ADVICE[verdict]}"
+    text = f"PLAY TEST of this game on this machine, with its settings as they are now: {meter}. "
+    if multiplier > 1:
+        text += (
+            f"These are real frames; frame generation showed {multiplier} times as many. The goal for real frames is 40 FPS, because fewer "
+            "of them cause ghosting. "
+        )
+    text += _TEST_ADVICE[verdict]
     done = record.get("changes") or (record.get("menu") or {}).get("changes") or []
     if done:
         text += "\nAlready changed: " + "; ".join(f"{c['key']}: {c['old']} -> {c['new']}" for c in done[:40])

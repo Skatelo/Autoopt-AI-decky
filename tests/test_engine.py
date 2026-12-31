@@ -135,6 +135,7 @@ def test_free_gemini_key_falls_back_to_free_sources(rig):
 
 
 def test_stack_rules_are_enforced_and_neighbours_untouched(rig):
+    rig.world.config.write_bytes(USER_SETTINGS.replace("Generation=False", "Generation=True").encode())
     options = rig.world.launch_options("~/.local/bin/mako-run %command%")
     opti = rig.world.write(rig.world.install / "OptiScaler.ini", "[FrameGen]\nFGInput=auto\n")
     before = options.read_bytes(), opti.read_bytes()

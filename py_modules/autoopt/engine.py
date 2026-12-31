@@ -7,7 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import ai_client, cores, detector, drivers, fps, menu, patcher, prompt, screen, search, shortcuts
+from . import ai_client, clarity, cores, detector, drivers, fps, menu, patcher, prompt, screen, search, shortcuts
 from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
@@ -41,6 +41,17 @@ def _merge(old: list[dict], new: list[dict]) -> list[dict]:
         place = item["file"], item["section"], item["key"]
         changes[place] = {**item, "old": changes[place]["old"]} if place in changes else item
     return [item for item in changes.values() if item["old"] != item["new"]]
+
+
+def _own_framegen(scan: detector.Scan) -> bool:
+    """Did the player switch the game's own frame generation on?"""
+    for config in scan.configs:
+        try:
+            if any(map(patcher.framegen_on, patcher.read_entries(patcher.decode(config.path.read_bytes())[0], config.path.name))):
+                return True
+        except (OSError, patcher.PatchError):
+            continue
+    return False
 
 
 class Engine:
@@ -238,7 +249,7 @@ class Engine:
             if self._missing[appid] >= 2 and record.get("status") != "uninstalled":
                 self.store.known.discard(appid)
                 record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], menu={}, ran=False,
-                              picked=False, tunes=0, test="", predicted=False, driver=[], clock=None, warmup=False, **_NO_COMPARISON)
+                              picked=False, tunes=0, test="", predicted=False, driver=[], clock=None, warmup=False, picture=[], **_NO_COMPARISON)
                 self.store.save()
 
     async def keys_changed(self) -> None:
@@ -361,8 +372,10 @@ class Engine:
         stack = await asyncio.to_thread(
             detector.detect_stack, self.home, self.decky_home, self.steam, game, scan
         )
-        await self._set(appid, stack=stack, engine=scan.engine)
+        await self._set(appid, stack=stack, engine=scan.engine, **({} if trigger == "tune" else {"picture": []}))
+        width, _, height = self.hardware["resolution"].partition("x")
         context = patcher.Context(
+            pixels=int(width) * int(height) if width.isdigit() and height.isdigit() else 0,
             stack=stack,
             refresh_hz=self.hardware["refresh_hz"],
             pool_limit_mb=max(2048, int(self.hardware["vram_mb"] * 0.6)),
@@ -380,6 +393,7 @@ class Engine:
                 self._log.info("Skipping %s: %s", config.id, error)
                 scan.unreadable.insert(0, config.path.name)
                 continue
+            context.own_framegen |= any(map(patcher.framegen_on, entries))
             unreal = config.ue_engine and context.allow_new_keys
             if unreal or any(map(patcher.is_editable, entries)):
                 files[config.id] = (config, data, text, encoding, bom)
@@ -400,7 +414,7 @@ class Engine:
         )
 
         # ---- validate and patch in memory
-        changes, applied, rejected = [], [], []
+        changes, applied, rejected, own_framegen = [], [], [], False
         for edit in plan["edits"]:
             if edit["file"] not in files:
                 rejected.append({**edit, "why": "unknown file"})
@@ -408,6 +422,7 @@ class Engine:
             edits = [edit for edit in plan["edits"] if edit["file"] == config_id]
             patch = patcher.patch_text(text, config.path.name, edits, context, config.ue_engine)
             rejected += patch.rejected
+            own_framegen |= any(map(patcher.framegen_on, patcher.read_entries(patch.text, config.path.name)))
             applied += [{"file": config_id, **item} for item in patch.applied]
             if patch.text != text:
                 changes.append(patcher.Change(config, data, bom + patch.text.encode(encoding)))
@@ -458,6 +473,8 @@ class Engine:
             driver=self._driver(record, plan, trigger),
             tuned=bool(applied) or self._tuned(record),
             rejected=len(rejected),
+            own_framegen=own_framegen,
+            fitted=clarity.in_use({"stack": stack, "own_framegen": own_framegen}),
             buildid=game.buildid,
             time=patcher.now(),
             rolled_back=False,
@@ -544,6 +561,7 @@ class Engine:
             return
         await self._set(
             appid, toast=f"{game.name}: recommended settings are ready", status="advice", message=message, advice=advice,
+            fitted=clarity.in_use({"stack": context.stack}),
             driver=self._driver(record, plan, trigger),
             predicted=_predicted(plan, sources), changes=[], summary=plan["summary"], sources=sources, sources_cited=cited, **common,
         )
@@ -558,8 +576,12 @@ class Engine:
         if options := self._options(appid):
             notes.append(prompt.driver_options(options))
         meter = self._meter(record)
-        if meter.seconds >= fps.MIN_SECONDS and not self._generated(record):
-            notes.append(prompt.play_test(meter, fps.judge(meter, wanted, top), record))
+        if meter.seconds >= fps.MIN_SECONDS and (multiplier := self._multiplier(record)):
+            meter = meter.real(multiplier)
+            verdict = fps.judge(meter, *fps.goal(self.hardware, multiplier))
+            if multiplier > 1 and verdict in ("fast", "capped"):
+                verdict = "good"  # spare speed belongs to the frame generator
+            notes.append(prompt.play_test(meter, verdict, record, multiplier))
         others = []
         for other in sorted(self.store.games.values(), key=lambda item: item.get("time") or 0, reverse=True):
             meter = self._meter(other)
@@ -662,16 +684,22 @@ class Engine:
     async def _after_play(self, appid: str) -> None:
         """A play test is over: tell the result, and correct the settings if they missed the goal."""
         record = self.store.games.get(appid, {})
-        if not self._tuned(record) or record.get("status") not in ("optimized", "advice") or self._generated(record):
+        if not self._tuned(record) or record.get("status") not in ("optimized", "advice"):
+            return
+        await self._check_picture(appid, record)
+        multiplier = self._multiplier(record)
+        if not multiplier:
             return
         advice = record["status"] == "advice"
         if advice and record.get("unused"):
             return  # the last correction is not in the game's menu yet, so this says nothing new
-        meter, (wanted, top), tunes = self._meter(record), fps.goal(self.hardware), record.get("tunes", 0)
-        verdict = fps.judge(meter, wanted, top)
-        if not verdict:
+        meter, (wanted, top) = self._meter(record).real(multiplier), fps.goal(self.hardware, multiplier)
+        verdict, tunes = fps.judge(meter, wanted, top), record.get("tunes", 0)
+        if multiplier > 1 and verdict == "fast":
+            verdict = "good"  # spare speed belongs to the frame generator
+        if not verdict or multiplier > 1 and verdict == "capped":
             return
-        average = f"Play test: {meter.average:.0f} FPS on average, the goal is {wanted}{f' to {top}' if top > wanted else ''}."
+        average = f"Play test: {meter.average:.0f} {'real ' if multiplier > 1 else ''}FPS on average, the goal is {wanted}{f' to {top}' if top > wanted else ''}."
         allowed = MAX_TUNES - (verdict == "fast")  # the last correction is kept for a game that is too slow
         more = self.settings.ready() and tunes < allowed and self._wanted(appid, "tune")
         if verdict == "capped":
@@ -687,6 +715,20 @@ class Engine:
             if verdict == "capped":
                 record["capped"] = True
             await self.enqueue(appid, "tune")
+
+    async def _check_picture(self, appid: str, record: dict) -> None:
+        """Tips against ghosting. Frame generators are set up in their own plugins, so look again after every session."""
+        if game := self.installed.get(appid):
+            old = self._multiplier(record)
+            scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
+            stack = await asyncio.to_thread(detector.detect_stack, self.home, self.decky_home, self.steam, game, scan)
+            record.setdefault("fitted", clarity.in_use(record))  # optimized by an older version
+            record.update(stack=stack, own_framegen=await asyncio.to_thread(_own_framegen, scan))
+            if self._multiplier(record) != old:  # frames counted in two different ways cannot be compared
+                record.update(fps={}, test="", **_NO_COMPARISON)
+        multiplier = self._multiplier(record)
+        screen = self.hardware.get("refresh_hz") or 60
+        await self._set(appid, picture=clarity.notes(record, multiplier, self._meter(record).real(multiplier), screen))
 
     def _capped(self, record: dict) -> bool:
         return fps.judge(self._meter(record), *fps.goal(self.hardware)) == "capped"
@@ -749,10 +791,21 @@ class Engine:
     @staticmethod
     def _generated(record: dict) -> bool:
         """Does a frame generator add to the measured FPS?"""
-        return any(item.get("active") and item.get("frame_gen") for item in record.get("stack", [])) or any(
+        return bool(clarity.generators(record.get("stack", []))) or record.get("own_framegen", False) or any(
             _FRAME_GEN.search(change["key"]) and str(change["new"]).strip().lower() not in _OFF
             for change in record.get("changes", [])
         )
+
+    @classmethod
+    def _multiplier(cls, record: dict) -> int:
+        """Shown frames per real frame. 1: nothing is generated, 0: unknown."""
+        if not cls._generated(record):
+            return 1
+        tools = clarity.generators(record.get("stack", []))
+        if tools:
+            alone = len(tools) == 1 and not record.get("own_framegen")
+            return tools[0].get("multiplier", 0) if alone else 0
+        return 2  # FSR, DLSS and XeSS double the frames unless the player asks for more
 
     @classmethod
     def _public(cls, record: dict) -> dict:
@@ -973,7 +1026,7 @@ class Engine:
                 return {"ok": False, "message": message}
             await self._set(
                 appid, status="restored", message="", changes=[], sources=[], summary="", retry_at=0, tuned=False,
-                picked=False, tunes=0, test="", predicted=False,
+                picked=False, tunes=0, test="", predicted=False, picture=[],
             )
             parts = [f"Restored {len(restored)} original files"] if restored or not driver else []
             if driver:

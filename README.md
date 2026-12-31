@@ -35,7 +35,7 @@ A new game has no guides yet, so AutoOpt predicts and then checks the prediction
 
    A heavy game may not reach 60 FPS on a Steam Deck even with low settings. AutoOpt then gets as close as it can. SteamOS reports only frames that the screen showed, so FPS above the refresh rate are not measured.
 
-There are at most 3 corrections per game, each with its own AI request, and the third happens only if the game is too slow or held by a frame limit, so it never ends on a raise. **Optimize Now** starts over. Sessions with frame generation are not judged, because generated frames say nothing about the settings. For games without editable files, a correction is a new list for the menu.
+There are at most 3 corrections per game, each with its own AI request, and the third happens only if the game is too slow or held by a frame limit, so it never ends on a raise. **Optimize Now** starts over. With frame generation, only the real frames are judged (see [Less ghosting](#less-ghosting-with-upscalers-and-frame-generation)). For games without editable files, a correction is a new list for the menu.
 
 ## Install
 
@@ -108,6 +108,21 @@ Popular tips that are left out because they do nothing here: `mesa_glthread=true
 Tested with a simulated Steam client and a simulated `steamosctl`, not yet on a physical device.
 
 Sources: [Mesa's environment variables](https://docs.mesa3d.org/envvars.html), [NVIDIA's OpenGL settings](https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/openglenvvariables.html), [the NVIDIA shader cache problem in Steam](https://github.com/ValveSoftware/steam-for-linux/issues/11392).
+
+## Less ghosting with upscalers and frame generation
+
+Ghosting cannot be removed from a finished picture, but much of it has a cause that can: an upscaler that gets too few pixels, a frame generator that gets too few real frames, or effects that smear. AutoOpt works on those causes and leaves the tools alone. It reads the settings of MAKO, LSFG-VK and OptiScaler, and never writes them.
+
+**What it changes in the game**
+
+- With MAKO, LSFG-VK or OptiScaler in use: motion blur, film grain, chromatic aberration, depth of field and V-Sync off. With the game's own frame generation: only motion blur off. A tool that is installed but not used for the game changes nothing.
+- Only one frame generator: the game's own is turned off if MAKO, LSFG-VK or OptiScaler already generates frames.
+- The AI prefers the upscaler's Quality and Balanced modes and lowers expensive effects first. Ultra Performance is refused below 4K. It is told to keep temporal anti-aliasing and motion vectors, which upscalers need, and to sharpen only once.
+- **More real frames.** With 2x frame generation, 60 FPS on screen are 30 real ones. AutoOpt reads the multiplier, counts the real frames in the play test, and lowers settings until about 40 are real, or as many as the screen has room for (30 at 2x on a 60 Hz screen). Intel's guide for its frame generation names 40 as the minimum and 60 as better. Spare speed is not turned into heavier graphics here.
+
+**What it tells you.** After a session, the game shows **Cleaner picture** with a tip if there is a reason: two frame generators at once, too few real frames, 3x or more where 2x would be cleaner, a low Flow Scale or a performance mode although the game runs well, or a tool that was added after the game was optimized. You change those in the tool's own plugin.
+
+Limits: AutoOpt cannot see ghosting, it only knows its usual causes. The game's own frame generation is assumed to be 2x. If the number of real frames is unknown (Adaptive or Partitioned mode, different profiles for battery and charger, OptiScaler's frame generation, two generators), the session is not judged.
 
 ## Hidden cores
 
@@ -200,7 +215,7 @@ These are enforced in code, whatever the AI answers:
 - In the Windows registry, only graphics values of the game itself can be seen or changed. Many games keep progress there too, so a restore resets only the graphics values.
 - If several games share one Windows folder, its registry is left alone and only folders named after the game are searched.
 - New settings are added only to Unreal's per-user `Engine.ini`, and only from a short list of numeric console variables.
-- When an upscaler or frame generator is found: motion blur, film grain, chromatic aberration, depth of field and V-Sync are turned off, and in-game frame generation is turned off if an external one is present. If OptiScaler uses the game's own frame generation as its input, that stays available.
+- When an upscaler or frame generator is in use for the game: motion blur, film grain, chromatic aberration, depth of field and V-Sync are turned off, and in-game frame generation is turned off if an external one is present. If OptiScaler uses the game's own frame generation as its input, that stays available.
 - No FPS cap below your display's refresh rate.
 - In a game's menu: starts only when you press the button, and never in a game with known anti-cheat files. It never activates items named like a store, purchase, new game, delete, reset, quit, account or online play. It confirms or changes an item only after a picture showed that this item is highlighted. These checks rely on the AI reading the picture correctly, so stay nearby.
 

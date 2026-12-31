@@ -25,7 +25,7 @@ USER_SETTINGS = (
     "[/Script/Game.GameUserSettings]\r\n"
     "bUseVSync=True\r\n"
     "bMotionBlur=True\r\n"
-    "bFrameGeneration=True\r\n"
+    "bFrameGeneration=False\r\n"
     "ResolutionSizeX=1280\r\n"
     "FrameRateLimit=0.000000\r\n"
     "PlayerName=SecretName\r\n"

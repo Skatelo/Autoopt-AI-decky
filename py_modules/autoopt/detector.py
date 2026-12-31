@@ -641,6 +641,87 @@ def _profile_matches(path: Path, game: Game, exes: set[str]) -> bool:
     return bool(quoted & {game.appid, *(exe.lower() for exe in exes)})
 
 
+_TOML = re.compile(
+    r"""^[ \t]*(?:(\[[^\]\n]+\]+)|([\w-]+)[ \t]*=[ \t]*("""
+    r"""\[(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\]"'])*\]|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^#\n]+))""", re.M
+)
+
+
+def _toml_value(text: str):
+    text = text.strip()
+    if text[0] == "[":
+        return [_toml_value(item) for item in re.findall(r"""\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'""", text)]
+    if text[0] == "'":
+        return text[1:-1]
+    if text in ("true", "false") or text[0] == '"' or re.fullmatch(r"-?\d+(\.\d+)?", text):
+        try:
+            return json.loads(text)
+        except ValueError:
+            pass
+    return text
+
+
+def _toml_profiles(text: str) -> list[dict]:
+    """The [[profile]] tables of MAKO and LSFG-VK. Decky's Python has no tomllib of its own."""
+    profiles, table = [], {}
+    for header, key, value in _TOML.findall(text):
+        if header == "[[profile]]":
+            profiles.append(table := {})
+        elif header:
+            if profiles and header.startswith("[profile."):
+                profiles[-1][header.strip("[]").split(".")[1]] = {}
+            table = {}  # not a setting of the profile itself
+        else:
+            table[key] = _toml_value(value)
+    return profiles
+
+
+def _tool_profile(path: Path, name: str, fallback: str, game: Game, exes: set[str]) -> dict:
+    """The MAKO / LSFG-VK profile this game runs with: the one named at launch, the one that lists the game, or the fallback."""
+    profiles = _toml_profiles(_read(path))
+    wanted = {game.appid, *(exe.lower() for exe in exes)}
+
+    def lists_game(profile: dict) -> bool:
+        names = profile.get("active_in", [])
+        names = names if isinstance(names, list) else [names]
+        return any(re.split(r"[\\/]", str(value).lower())[-1] in wanted for value in names)
+
+    if name:
+        return next((item for item in profiles if item.get("name") == name), {})
+    return next(filter(lists_game, profiles), {}) or next((item for item in profiles if fallback and item.get("name") == fallback), {})
+
+
+def _tool_settings(profile: dict, model: str = "") -> dict:
+    """What decides about ghosting. ``multiplier`` 0: not fixed, so the number of real frames is unknown.
+    ``model``: the default model of the tool. Each model has its own switch for less work and more ghosting."""
+
+    def number(key: str, default: float) -> float:
+        value = profile.get(key, default)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else default
+
+    if not profile or "handheld" in profile or "docked" in profile:  # which of those is in use depends on the charger
+        return {}
+    multiplier = int(number("multiplier", 2))
+    if multiplier < 2 or profile.get("frame_generation_enabled") is False or profile.get("frame_generation_provisioned") is False:
+        return {"frame_gen": False}  # MAKO can be used for scaling alone
+    varies = profile.get("adaptive") is True or number("partitioned_real_fps", 0) or number("frame_generation_refresh_threshold", 0)
+    model = profile.get("frame_generation_model") or profile.get("model") or model
+    if model == "mako-fg":
+        light = profile.get("mako_fg_mode") in ("performance", "extra-performance")
+    else:
+        light = profile.get("performance_mode") is True and model != "lsfg-4.0"
+    return {
+        "multiplier": 0 if varies else multiplier, "flow_scale": number("flow_scale", 0),
+        "light": light or profile.get("ultra_performance") is True,
+    }
+
+
+def _named(pattern: str, text: str) -> str:
+    """The value of a shell variable, or an empty string."""
+    found = re.search(rf"(?<!\w){pattern}=(?:'([^']*)'|\"([^\"$]*)\"|([^\s'\"$]+))", text)
+    return next(filter(None, found.groups()), "") if found else ""
+
+
 def _optiscaler_framegen(files: list[Path]) -> str:
     """The FGInput of an OptiScaler setup that generates frames, or an empty string."""
     for path in files:
@@ -660,13 +741,13 @@ def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Sca
     plugins = _decky_plugins(decky_home)
     stack = []
 
-    def add(ident, name, evidence, active, frame_gen, upscaler, fg_input=""):
+    def add(ident, name, evidence, active, frame_gen, upscaler, fg_input="", settings=None):
         evidence = [text for found, text in evidence if found]
         if evidence:
             stack.append(
                 {
                     "id": ident, "name": name, "active": bool(active), "evidence": evidence,
-                    "frame_gen": frame_gen, "upscaler": upscaler, "fg_input": fg_input,
+                    "frame_gen": frame_gen, "upscaler": upscaler, "fg_input": fg_input, **(settings or {}),
                 }
             )
 
@@ -682,6 +763,10 @@ def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Sca
             (mako_profile, "MAKO profile for this game"),
         ],
         mako_launch or mako_profile, True, True,
+        settings=_tool_settings(_tool_profile(
+            mako_config, _named("MAKO_PROFILE", options),
+            _named("MAKO_PROFILE_FALLBACK", _read(home / ".local/bin/mako-run")) if mako_launch else "", game, scan.exes,
+        ), "mako-fg"),
     )
 
     source = _optiscaler_framegen(scan.optiscaler)
@@ -709,6 +794,7 @@ def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Sca
             (lsfg_profile, "LSFG-VK profile for this game"),
         ],
         lsfg_launch or lsfg_profile, True, False,
+        settings=_tool_settings(_tool_profile(lsfg_config, _named("LSFGVK_PROFILE", options), "", game, scan.exes)),
     )
 
     multi = any(re.search(r"multi\s*frame\s*gen", name, re.I) for name in plugins)
