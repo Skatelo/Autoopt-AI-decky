@@ -157,6 +157,20 @@ def test_says_when_there_is_no_game_mode(folder):
         asyncio.run(go())
 
 
+@pytest.mark.parametrize("size, point, clicked", [
+    ((1280, 800), (0.5, 0.5), (320, 200)),
+    ((1280, 1000), (0.5, 0.1), (320, 0)),  # black bars of 100 lines above and below
+    ((1280, 1000), (0.5, 0.05), None),  # on the black bar
+    ((1600, 800), (0.1, 0.5), (0, 200)),  # bars on the left and right
+])
+def test_clicks_allow_for_black_bars(folder, size, point, clicked):
+    async def action(view, _):
+        view._shown = size
+        await view.click(*point)
+
+    assert use(folder, action) == ([(6, 0, *clicked), (4, 1), (5, 1)] if clicked else [])
+
+
 # ---------------------------------------------------------------- menu
 class Game:
     """A menu with an apply button. Leaving without it loses the changes."""
@@ -278,6 +292,8 @@ def test_the_name_on_the_screen_counts_not_only_the_name_the_ai_gives(monkeypatc
     ([act("down"), act("enter", "V-Sync")], 1, 3),  # confirm without having seen what is highlighted
     ([act("down"), act("left", "Shadows")], 1, 3),  # would change V-Sync
     ([act("enter", "Apply")], 0, 3),  # not highlighted
+    ([act("left", "V-Sync")], 0, 3),  # would change Shadows, which is highlighted
+    ([act("right")], 0, 3),  # does not say what it changes
     ([act("left", "Shadows"), act("left", "Shadows")], 0, 1),  # the same key again is fine
     ([act("rm -rf"), act("down")], 0, 3),
     ([act("click", "Shadows", x=5000)], 0, 3),
@@ -289,6 +305,15 @@ def test_nothing_is_pressed_blindly(monkeypatch, tmp_path, actions, row, shown):
     monkeypatch.setattr(menu, "MAX_STEPS", 1)
     play(monkeypatch, tmp_path, game, lambda *_: (actions, "working"))
     assert (game.row, game.shown["Shadows"], game.shown["V-Sync"], game.used) == (row, shown, 1, [])
+
+
+def test_already_right_and_stuck_end_the_run(monkeypatch, tmp_path):
+    game = Game()
+    game.page, game.shown = "graphics", {"Shadows": 1, "V-Sync": 1}
+    attempt, problem, steps = play(monkeypatch, tmp_path, game, lambda *_: ([], "done"))
+    assert (problem, steps, attempt.changes, attempt.left) == ("", 1, [], ["Fog"])
+    attempt, problem, steps = play(monkeypatch, tmp_path, Game(), lambda *_: ([], "stuck"))
+    assert steps == 1 and "could not operate" in problem and not attempt.confirmed
 
 
 def test_a_setting_the_game_does_not_have_is_reported_as_not_set():
@@ -403,6 +428,21 @@ def test_stopping_is_honest_about_unchecked_changes(ready):
     _, record = press_button(ready, stop_after_the_change)
     assert not record["menu"]["running"] and "check in the game" in record["menu"]["message"] and "Stopped" in record["menu"]["message"]
     assert ready.engine._menu is None
+
+
+def test_opening_the_steam_menu_stops_the_ai(ready, monkeypatch):
+    press = ready.game.press
+
+    async def press_until_the_change(key):
+        if ready.game.shown["Shadows"] < 3:
+            raise screen.NotInFront("The game is not in front")
+        await press(key)
+
+    monkeypatch.setattr(ready.game, "press", press_until_the_change)
+    _, record = press_button(ready)
+    assert not record["menu"]["running"] and "no longer in front" in record["menu"]["message"]
+    assert "may have changed a setting" in record["menu"]["message"]  # one key arrived, no picture since
+    assert ready.game.saved["Shadows"] == 3 and "Apply" not in ready.game.used and ready.engine._menu is None
 
 
 @pytest.mark.parametrize("prepare, message", [

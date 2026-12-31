@@ -480,6 +480,8 @@ class Engine:
             problem = "Unexpected error, see the plugin log"
         finally:
             self._menu = None
+        if run.unread:
+            problem += " The last key press may have changed a setting, so check the game's graphics menu."
         changes, record = run.changes, self.store.games[appid]
         count = f"{len(changes)} setting{'' if len(changes) == 1 else 's'} changed"
         if changes and not run.confirmed:

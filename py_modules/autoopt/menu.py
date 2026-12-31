@@ -66,13 +66,13 @@ written in the picture and the value shown now. Leave out settings that this gam
 - "actions": at most {MAX_ACTIONS}, done in order before the next picture. "do" is one of: {", ".join(_DO)}.
 - "x" and "y" are only for click: thousandths of the picture's width and height, 0 to 1000 from the top left corner.
 - "label": the text of the item that this action activates or changes, as written in the picture. Always fill it for \
-click, enter and space. If it is not English, add the English meaning in brackets.
+click, enter, space, left and right. If it is not English, add the English meaning in brackets.
 - After click, enter, space, escape, tab or wait you get a new picture, so put them last.
 - "state": "done" when everything possible is set and applied, "stuck" when this menu cannot be operated.
 
 RULES
 1. enter, space, left and right only work as the first action of an answer: move first, then look at the new picture, and press them \
-only when the right item is highlighted there. For enter and space, "label" must be the same as "highlighted".
+only when the right item is highlighted there. For all four, "label" must be the same as "highlighted".
 2. Prefer the keys the game shows on screen. If keys do nothing, click; if clicks do nothing, use keys.
 3. Change only the wanted settings. Skip those that this game does not have. Never change resolution, window mode, \
 language, controls or audio. A preset may change other values, so set presets first.
@@ -98,6 +98,7 @@ class Run:
         self._names: dict[str, int] = {}  # as written on the screen
         self._history: list[str] = []
         self._fresh: set[int] = set()  # read since the page was opened
+        self.unread = False  # a key may have changed a value that no picture has shown yet
         self._checking = False
         self._wanted: dict[int, str] = {}  # the values to find again
         self._confirmed_with = ""  # the last button used while checking, normally "Apply"
@@ -134,6 +135,7 @@ class Run:
                 self.old.setdefault(index, value)
                 self.now[index], self.ok[index] = value, item.get("ok") is True
                 self._fresh.add(index)
+                self.unread = False
 
     def _check(self) -> None:
         """The AI says it is done. Believe it once the page was left and still shows the new values when opened again."""
@@ -169,10 +171,12 @@ class Run:
             if do in ("enter", "space") and (moved or not _same(label, highlighted)):
                 self._history.append(f"not pressed yet: {do}. {label!r} must be highlighted in the new picture")
                 return
-            if do in ("left", "right") and moved and do != moved:
-                self._history.append(f"not pressed yet: {do}. First see in the new picture that {label!r} is highlighted")
+            if do in ("left", "right") and (moved not in ("", do) or not _same(label, highlighted)):
+                self._history.append(f"not pressed yet: {do}. \"label\" must name the item that is highlighted in the new picture, not {label!r}")
                 return
             moved = do
+            if do in ("left", "right") or (do in _CONFIRM and self._fresh):
+                self.unread = True
             times = action.get("times") if isinstance(action.get("times"), int) else 1
             times = 1 if do in _ENDS else max(1, min(times, MAX_TIMES))
             where = ""
