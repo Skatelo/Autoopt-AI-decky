@@ -160,6 +160,9 @@ def test_running_game_is_found_by_steam_launch_argument(tmp_path):
     (tmp_path / "42/cmdline").write_bytes(b"reaper\0SteamLaunch\0AppId=109\0--\0game")
     assert detector.is_running("109", tmp_path)
     assert not detector.is_running("10", tmp_path)
+    (tmp_path / "43").mkdir()
+    (tmp_path / "43/cmdline").write_bytes(b"some-tool\0AppId=200\0")  # mentions a game without running it
+    assert detector.running_games(tmp_path) == {"109"}
 
 
 AMD_IDS = "# List\n1435,\tAE,\tAMD Custom GPU 0932\n747E,\tC8,\tAMD Radeon RX 7800 XT\n747E,\tFF,\tAMD Radeon RX 7700 XT\n"

@@ -446,3 +446,65 @@ def test_generated_frames_are_mentioned(rig, play):
         return await play.session(12)
 
     assert "Frame generation is on" in asyncio.run(go())["text"]
+
+
+def test_reopening_right_after_optimizing_starts_the_after_side(rig, play):
+    async def go():
+        engine = rig.engine
+        rig.running.add(APPID)
+        await engine._refresh()
+        await engine.watch_fps()
+        await asyncio.sleep(0)
+        rig.running.clear()
+        await engine.game_closed(APPID)
+        await rig.drain()
+        rig.running.add(APPID)  # open again before the watcher ever saw it closed
+        play.ms = 20
+        await engine.watch_fps()
+        await asyncio.sleep(0)
+        rig.running.clear()
+        await engine.watch_fps()
+        shown = play.shown()
+        assert (shown["before"]["average"], shown["after"]["average"]) == (40, 50)
+
+    asyncio.run(go())
+
+
+def test_a_second_run_without_changes_keeps_measuring_after(rig, play):
+    async def go():
+        await play.session(25)
+        await play.session(20)
+        rig.web.routes["googleapis"] = gemini([])
+        await rig.engine.enqueue(APPID, "manual")
+        await rig.drain()
+        assert rig.engine.store.games[APPID]["changes"] == []
+        shown = await play.session(20)
+        assert (shown["before"]["minutes"], shown["after"]["minutes"]) == (5, 10)
+
+    asyncio.run(go())
+
+
+def test_uninstalling_forgets_the_measurement(rig, play):
+    async def go():
+        await rig.engine.watch_installs()
+        await play.session(25)
+        await play.session(20)
+        (rig.world.card / "steamapps" / f"appmanifest_{APPID}.acf").unlink()
+        for _ in range(3):
+            await rig.engine.watch_installs()
+
+    asyncio.run(go())
+    record = rig.engine.store.games[APPID]
+    assert record["status"] == "uninstalled" and record["fps"] == {} and not rig.engine._tuned(record)
+
+
+@pytest.mark.parametrize("key, value, mentioned", [
+    ("bFrameGeneration", "True", True), ("bFrameGeneration", "False", False), ("sg.ShadowQuality", "1", False),
+])
+def test_only_frame_generation_that_was_turned_on_is_mentioned(rig, play, key, value, mentioned):
+    async def go():
+        await play.session(25)
+        rig.engine.store.games[APPID].update(stack=[], changes=[{"key": key, "new": value}])
+        return await play.session(12)
+
+    assert ("Frame generation is on" in asyncio.run(go())["text"]) == mentioned
