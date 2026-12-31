@@ -93,6 +93,21 @@ def test_malformed_or_hostile_xml_is_refused(text):
         read_entries(text, "settings.xml")
 
 
+def test_a_value_mixed_with_a_comment_is_not_offered():
+    entries = read_entries("<a><Shadow>2<!-- high --></Shadow><Fog>1</Fog></a>", "settings.xml")
+    assert [(entry.key, entry.value) for entry in entries] == [("Fog", "1")]
+
+
+def test_text_between_top_level_elements_is_refused():
+    with pytest.raises(PatchError, match="not standard XML"):
+        read_entries("<a><b>1</b></a>junk<c><d>1</d></c>", "settings.xml")
+
+
+def test_damaged_utf16_is_refused():
+    with pytest.raises(PatchError, match="damaged text encoding"):
+        patcher.decode(ELDEN_RING.encode("utf-16-le")[:-1])  # cut off in the middle of a character
+
+
 def test_markup_cannot_be_injected():
     assert change(ELDEN_RING, "a.xml", "/config", "ShadowQuality", "LOW</ShadowQuality><x>").rejected
 
@@ -208,3 +223,12 @@ def test_a_game_that_never_ran_says_so(rig, bare):
 
     shutil.rmtree(bare.user.parents[3])
     assert run(rig)["message"].startswith("Start the game once")
+
+
+def test_a_damaged_settings_file_is_named_and_left_alone(rig, bare):
+    path = bare.user / "Documents/Game/settings.xml"
+    bare.write(path, NO_MANS_SKY.replace("</Data>", ""))
+    before = path.read_bytes()
+    record = run(rig)
+    assert record["status"] == "no_config" and "Found settings.xml" in record["message"]
+    assert path.read_bytes() == before and not rig.web.calls
