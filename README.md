@@ -37,7 +37,14 @@ If a game was optimized before it was measured, press **Restore Original Backup*
 
 ## API keys
 
-Select **AI API Key**, then type the key or use **Paste** on the on-screen keyboard. The text below the field shows how many characters arrived. Press **Save & Test Key**: it sends a real request and tells you whether the key works. A search key is tested the same way.
+**From your phone (easiest):** press **Enter Keys on Phone (QR Code)**, scan the code with a phone on the same Wi-Fi (or open the link shown), paste the keys and press **Save & Test**. The result appears on both screens.
+
+- The page is served by your Steam device itself. No outside server is involved.
+- The link is random, works only while that window is open, for at most 10 minutes, and closes after the keys work. Saved keys are never shown on it.
+- The page is not encrypted (`http://`), because browsers accept no certificate for a home network address. Someone on the same network could read what you send, so do not use public Wi-Fi.
+- If the phone cannot open the link, check that both are on the same network. Guest Wi-Fi often blocks devices from reaching each other.
+
+**On the device:** Select **AI API Key**, then type the key or use **Paste** on the on-screen keyboard. The text below the field shows how many characters arrived. Press **Save & Test Key**: it sends a real request and tells you whether the key works. A search key is tested the same way.
 
 A free key from [Google AI Studio](https://aistudio.google.com/apikey) is enough. Google Search is not part of the free tier, so the plugin then uses SteamDeckHQ, PCGamingWiki, ProtonDB and a web search. On the free tier, Google may use what you send to improve its products.
 

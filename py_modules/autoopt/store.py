@@ -179,9 +179,14 @@ class Settings:
         base_url = check_base_url(str(payload.get("base_url") or self.base_url))
         if search_key and search_provider not in KEYED_SEARCH:
             raise ValueError("Choose TinyFish, Tavily or Brave Search before entering a search key")
+        # A key belongs to the server it was entered for.
+        moved = provider == "openrouter" and base_url != self.base_url
+        keyless = provider == "openrouter" and base_url != OPENROUTER_URL
+        if not (api_key or keyless or (self.api_keys.get(provider) and not moved)):
+            raise ValueError("No API key arrived. Type or paste the AI API key first.")
 
-        if provider == "openrouter" and base_url != self.base_url and not api_key:
-            # A key belongs to the server it was entered for.
+        before = {**vars(self), "models": dict(self.models), "api_keys": dict(self.api_keys), "search_keys": dict(self.search_keys)}
+        if moved and not api_key:
             self.api_keys.pop("openrouter", None)
         self.provider, self.search_provider, self.base_url = provider, search_provider, base_url
         self.models[provider] = model
@@ -189,7 +194,11 @@ class Settings:
             self.api_keys[provider] = api_key
         if search_key:
             self.search_keys[search_provider] = search_key
-        self.save()
+        try:
+            self.save()
+        except OSError:
+            vars(self).update(before)  # never show a key as saved when it is not
+            raise
 
     def import_keys_env(self) -> list[str]:
         """Import ``keys.env`` when its content changed. Returns the names imported."""

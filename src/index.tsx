@@ -8,6 +8,7 @@ import {
   Router,
   Spinner,
   ToggleField,
+  showModal,
   staticClasses,
 } from "@decky/ui";
 import { useCallback, useEffect, useState } from "react";
@@ -18,6 +19,7 @@ import {
   FpsSide,
   GameRecord,
   KeyForm,
+  PHONE_EVENT,
   PluginState,
   Provider,
   Result,
@@ -33,6 +35,7 @@ import {
   testConnection,
 } from "./api";
 import { PasteField } from "./PasteField";
+import { PhoneModal } from "./PhoneModal";
 import { watchGames } from "./lifecycle";
 
 const PROVIDERS: { data: Provider; label: string }[] = [
@@ -195,6 +198,8 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>();
   const edit = (values: Partial<KeyForm>) => setForm((current) => ({ ...current, ...values }));
+  // Keys saved from the phone can change the provider.
+  useEffect(() => setForm(formFor(state, settings.provider)), [settings.provider, settings.search_provider, settings.base_url]);
 
   const run = async (action: () => Promise<Result>) => {
     setBusy(true);
@@ -221,6 +226,11 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
   const searchNeedsKey = form.search_provider !== "auto" && form.search_provider !== "duckduckgo";
   return (
     <PanelSection title="API Keys & Provider">
+      <PanelSectionRow>
+        <ButtonItem layout="below" disabled={busy} onClick={() => showModal(<PhoneModal />)}>
+          Enter Keys on Phone (QR Code)
+        </ButtonItem>
+      </PanelSectionRow>
       <PanelSectionRow>
         <DropdownItem
           label="AI Provider"
@@ -354,7 +364,11 @@ function Content() {
   useEffect(() => {
     refresh();
     const listener = addEventListener(UPDATE_EVENT, refresh);
-    return () => removeEventListener(UPDATE_EVENT, listener);
+    const phone = addEventListener(PHONE_EVENT, refresh);
+    return () => {
+      removeEventListener(UPDATE_EVENT, listener);
+      removeEventListener(PHONE_EVENT, phone);
+    };
   }, [refresh]);
 
   if (!state) {

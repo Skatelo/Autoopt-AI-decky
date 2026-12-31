@@ -5,10 +5,12 @@ import decky
 
 from autoopt import ai_client, search
 from autoopt.engine import Engine
+from autoopt.phone import PhonePage
 
 
 class Plugin:
     engine: Engine
+    phone: PhonePage | None = None
 
     async def _main(self):
         self.engine = Engine(
@@ -22,6 +24,7 @@ class Plugin:
         await self.engine.start()
 
     async def _unload(self):
+        await self.phone_stop()
         if hasattr(self, "engine"):
             await self.engine.stop()
 
@@ -41,8 +44,6 @@ class Plugin:
             self.engine.settings.update(payload)
         except ValueError as error:
             return {"ok": False, "message": str(error)}
-        if not self.engine.settings.ready():
-            return {"ok": False, "message": "No API key arrived. Type or paste it into AI API Key first."}
         return {"ok": True, "message": "Saved"}
 
     async def forget_key(self, kind: str, provider: str) -> dict:
@@ -62,6 +63,46 @@ class Plugin:
             ok, note = await search.check(settings.search_provider, settings.search_keys)
             message = f"{message} {note}".strip()
         return {"ok": ok, "message": message}
+
+    async def phone_start(self) -> dict:
+        """Open the page where a phone can enter the keys. The link goes only to the QR window, never to the log."""
+        self.phone = self.phone or PhonePage(
+            self._phone_info, self._phone_save, self.test_connection, self._phone_report
+        )
+        try:
+            return {"ok": True, "message": "", "url": await self.phone.start()}
+        except OSError as error:
+            return {"ok": False, "message": f"{error.strerror or error}. Connect to Wi-Fi and try again.", "url": ""}
+
+    async def phone_stop(self, url: str = "") -> None:
+        if self.phone:
+            self.phone.stop(url)
+
+    def _phone_info(self) -> dict:
+        shown = self.engine.settings.public()
+        return {
+            "provider": shown["provider"],
+            "base_url": shown["base_url"],
+            "search_provider": shown["search_provider"],
+            "saved": list(shown["key_hints"]),
+            "search_saved": list(shown["search_key_hints"]),
+        }
+
+    async def _phone_save(self, fields: dict) -> dict:
+        fields = {name: str(value or "") for name, value in fields.items()}
+        provider = fields.get("provider", "")
+        payload = {"provider": provider, "api_key": fields.get("api_key"), "model": self.engine.settings.models.get(provider)}
+        if provider == "openrouter":
+            payload["base_url"] = fields.get("base_url")
+        if fields.get("search_key"):  # without a key the search choice stays as it is
+            payload |= {"search_provider": fields.get("search_provider"), "search_key": fields["search_key"]}
+        return await self.save_keys(payload)
+
+    async def _phone_report(self, state: str, message: str) -> None:
+        try:
+            await decky.emit("autoopt_phone", state, message)
+        except Exception as error:  # the phone still needs its answer
+            decky.logger.warning("Could not reach the UI: %r", error)
 
     async def game_closed(self, appid: str) -> None:
         await self.engine.game_closed(str(appid))

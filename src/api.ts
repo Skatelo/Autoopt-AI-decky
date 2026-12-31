@@ -97,11 +97,16 @@ export interface Result {
 
 export const UPDATE_EVENT = "autoopt_update";
 
+export type PhoneState = "opening" | "waiting" | "testing" | "failed" | "done" | "closed";
+export const PHONE_EVENT = "autoopt_phone";
+
 export const getState = callable<[], PluginState>("get_state");
 export const setToggle = callable<[name: "auto_optimize" | "web_search", value: boolean], PluginState>("set_toggle");
 export const saveKeys = callable<[form: KeyForm], Result>("save_keys");
 export const forgetKey = callable<[kind: "ai" | "search", provider: string], Result>("forget_key");
 export const testConnection = callable<[], Result>("test_connection");
+export const phoneStart = callable<[], Result & { url: string }>("phone_start");
+export const phoneStop = callable<[url: string], void>("phone_stop");
 export const gameClosed = callable<[appid: string], void>("game_closed");
 export const launchFinished = callable<[appid: string], void>("launch_finished");
 export const reoptimize = callable<[appid: string], Result>("reoptimize");
