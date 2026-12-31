@@ -3,8 +3,9 @@ import logging
 
 import pytest
 
-from autoopt import ai_client, net
+from autoopt import ai_client, drivers, net
 from autoopt.engine import Engine
+from autoopt.store import Settings
 from main import Plugin
 
 KEY = "AIza-secret-1234567890"
@@ -46,3 +47,30 @@ def test_wrong_search_key_is_reported(plugin, web):
     assert not result["ok"] and "The key works" in result["message"] and "TinyFish rejected the search key" in result["message"]
     plugin.engine.settings.web_search = False
     assert asyncio.run(plugin.test_connection())["ok"]
+
+
+def test_driver_calls_from_the_ui(plugin, tmp_path):
+    engine = plugin.engine
+    engine.store.update("5", name="x", driver=[{"env": "A=1", "name": "a", "reason": "r"}])
+    assert asyncio.run(plugin.driver_jobs()) == ["5"]
+    options = asyncio.run(plugin.driver_options(5, "-novid"))  # Steam's UI has the AppID as a number
+    assert options == "A=1 %command% -novid"
+    asyncio.run(plugin.driver_written(5, options))
+    assert asyncio.run(plugin.driver_jobs()) == []
+
+
+def test_switching_driver_tuning_off_is_saved_and_lowers_the_clock(plugin, tmp_path):
+    level = tmp_path / "level"
+    level.write_text("high")
+    tool = tmp_path / "steamosctl"
+    tool.write_text(f'#!/bin/sh\ncase "$1" in get-*) echo "level: $(cat "{level}")";; *) echo "$2" > "{level}";; esac\n')
+    tool.chmod(0o755)
+    engine = plugin.engine
+    engine.clock = drivers.Clock(str(tool))
+    engine._held.touch()
+    assert asyncio.run(plugin.set_toggle("driver", True))["settings"]["driver"] and level.read_text() == "high"
+    assert not asyncio.run(plugin.set_toggle("driver", False))["settings"]["driver"]
+    assert level.read_text().strip() == "auto" and not engine._held.exists()
+    assert Settings(engine.settings_dir).driver is False
+    asyncio.run(plugin.set_toggle("api_keys", True))  # only the switches can be set this way
+    assert engine.settings.api_keys == {}

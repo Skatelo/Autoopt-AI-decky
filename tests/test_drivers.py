@@ -1,6 +1,7 @@
 """Graphics driver options and the clock test."""
 import asyncio
 import json
+import os
 
 import pytest
 from conftest import APPID
@@ -183,6 +184,25 @@ def test_clock_talks_to_steamosctl(tool):
     assert asyncio.run(drivers.Clock("/nonexistent/steamosctl").level()) == ""
 
 
+def test_a_hanging_steamosctl_is_killed(tool, monkeypatch):
+    tool.write_text(f'#!/bin/sh\necho $$ > "{tool.parent}/pid"\nexec sleep 60\n')
+    wait_for = asyncio.wait_for
+    monkeypatch.setattr(asyncio, "wait_for", lambda job, seconds: wait_for(job, 0.5))
+    assert asyncio.run(drivers.Clock(str(tool)).level()) == ""
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((tool.parent / "pid").read_text()), 0)
+
+
+def test_graphics_card_load_goes_where_the_frames_go():
+    meter = drivers.SplitMeter()
+    meter.add(10)
+    meter.add_load(50)
+    trial = drivers.Trial(meter)
+    meter.add(10)
+    meter.add_load(90)
+    assert meter.load == 50 and trial.meter.sink.load == 90
+
+
 def session(rig, tool, auto, high, ticks=200, hook=None, scene=5, phase="after", uneven=0.3):
     """Play the optimized game: 5 seconds per tick at the FPS that belongs to the current clock."""
     engine = rig.engine
@@ -260,6 +280,44 @@ def test_player_changing_the_clock_stops_the_test_and_keeps_their_choice(rig, to
 
     session(rig, tool, 40, 48, hook=hook)
     assert level(tool) == "manual" and not rig.engine.store.games[APPID].get("clock")
+
+
+def test_steamos_refusing_the_high_clock_ends_the_test(rig, tool):
+    (tool.parent / "refuse").touch()
+
+    def hook(tick):
+        if "set-" in ((tool.parent / "calls").read_text() if (tool.parent / "calls").exists() else ""):
+            assert rig.engine._trial is None  # at once, not a block later
+
+    session(rig, tool, 40, 48, hook=hook)
+    assert level(tool) == "auto" and (tool.parent / "calls").read_text().count("set-") == 1
+    assert not rig.engine.store.games[APPID].get("clock") and not rig.engine._held.exists()
+
+
+def test_steamos_refusing_a_clock_that_was_kept_leaves_nothing_behind(rig, tool):
+    rig.engine.store.update(APPID, name="x", status="optimized", clock={"mode": "high", "text": ""})
+    (tool.parent / "refuse").touch()
+    held = []
+    session(rig, tool, 40, 48, ticks=3, hook=lambda tick: held.append(rig.engine._held.exists()))
+    assert level(tool) == "auto" and held == [False] * 3
+
+
+def test_steamos_refusing_to_go_back_is_tried_again_at_the_next_chance(rig, tool):
+    def hook(tick):
+        if level(tool) == "high":
+            (tool.parent / "refuse").touch()
+
+    session(rig, tool, 40, 48, hook=hook)
+    assert level(tool) == "high" and rig.engine._held.exists()  # stuck, but not forgotten
+    (tool.parent / "refuse").unlink()
+    asyncio.run(rig.engine.release_clock())
+    assert level(tool) == "auto" and not rig.engine._held.exists()
+
+
+def test_a_test_full_of_pauses_decides_nothing(rig, tool, monkeypatch):
+    monkeypatch.setattr(drivers, "MIN_BLOCK_SECONDS", 1000)
+    during, _ = session(rig, tool, 40, 48)
+    assert during == level(tool) == "auto" and not rig.engine.store.games[APPID].get("clock")
 
 
 def test_closing_the_game_during_the_test_resets_the_clock(rig, tool):

@@ -220,6 +220,7 @@ pnpm i && pnpm run build
 pnpm run package   # creates out/autoopt-ai-v<version>.zip
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest
+pnpm run test:ui
 pnpm run typecheck
 ```
 
