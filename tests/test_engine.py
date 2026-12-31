@@ -84,6 +84,12 @@ def rig(world, monkeypatch, web):
     return rig
 
 
+def test_state_carries_the_hidden_cores_report(rig, monkeypatch):
+    report = {"findings": [{"state": "possible", "label": "x", "detail": "y", "url": "u"}]}
+    monkeypatch.setattr(engine_module.cores, "report", lambda *args, **kwargs: report)
+    assert rig.engine.state()["cores"] == report
+
+
 def test_first_close_optimizes_once_and_only_once(rig, caplog):
     caplog.set_level(logging.DEBUG)
     record = rig.close()

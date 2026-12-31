@@ -153,3 +153,55 @@ def test_a_virtual_adapter_is_skipped(tmp_path):
 
 def test_an_empty_system_does_not_raise(tmp_path):
     assert cores.report(tmp_path / "nothing", tmp_path) == {"findings": []}
+
+
+def test_a_failing_part_does_not_hide_the_other(tmp_path, monkeypatch):
+    root, share = make_sys(tmp_path, gpus=[("1002", "163f", 16, 16)])
+
+    def boom(*args, **kwargs):
+        raise OSError("no /sys here")
+
+    monkeypatch.setattr(cores, "cpu", boom)
+    findings = cores.report(root, share)["findings"]
+    assert find(findings, "Steam Deck")["state"] == "none"
+
+
+def test_a_single_number_in_a_cpu_list_works(tmp_path):
+    findings = check(tmp_path, cpus="0", online="0", smt_control="on", smt_active="1")
+    finding = find(findings, "CPU: all 1 threads are on")
+    assert finding["state"] == "on" and "one thread per core" in finding["label"]
+
+
+def test_one_thread_per_core_is_worded_as_such(tmp_path):
+    findings = check(tmp_path, cpus="0-3", online="0-3", smt_control="on", smt_active="1")
+    assert "one thread per core" in find(findings, "CPU")["label"]
+
+
+def test_smt_control_written_as_zero_is_off(tmp_path):
+    findings = check(tmp_path, smt_control="0", smt_active="0")
+    assert find(findings, "SMT")["state"] == "blocked"
+
+
+def test_a_missing_online_list_still_reports_the_cpu(tmp_path):
+    root, share = make_sys(tmp_path)
+    (root / "devices/system/cpu/online").unlink()
+    findings = cores.report(root, share)["findings"]
+    assert find(findings, "CPU")["state"] == "on"
+
+
+def test_non_graphics_pci_devices_and_bad_ids_are_skipped(tmp_path):
+    root, share = make_sys(tmp_path, gpus=[("1002", "163f", 16, 16)])
+    for name, files in {
+        "0000:00:1f.3": {"class": "0x040300", "vendor": "0x8086", "device": "0x7ad0"},
+        "0000:00:02.1": {"class": "0x030000", "vendor": "0x10de", "device": None},
+        "0000:00:02.2": {"class": "0x030000", "vendor": "0x10de", "device": "0xzzzz"},
+        "0000:00:02.3": {"class": "0x030000", "vendor": "0x1234", "device": "0x5678"},
+    }.items():
+        base = root / "bus/pci/devices" / name
+        base.mkdir(parents=True, exist_ok=True)
+        for key, value in files.items():
+            if value:
+                (base / key).write_text(value + "\n")
+    findings = cores.report(root, share)["findings"]
+    labels = [item["label"] for item in findings if "CPU" not in item["label"]]
+    assert labels == ["AMD Steam Deck: Steam Deck chip, nothing switched off"]
