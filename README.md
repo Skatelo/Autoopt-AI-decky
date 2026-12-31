@@ -9,7 +9,7 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 3. **Research.** With a paid Gemini key, Gemini uses Google Search. Free Gemini keys and all other providers get results from SteamDeckHQ, PCGamingWiki and ProtonDB, plus TinyFish, Tavily, Brave or DuckDuckGo.
 4. **Ask.** The AI returns strict JSON edits. Every edit is checked on the device; anything unsafe is dropped.
 5. **Back up, then write.** The original is stored first. Only the changed values are replaced, so comments and formatting stay the same.
-   - **Nothing to edit?** Some games use binary files or store settings online. For those, the panel shows **Recommended settings ready**: press **Show Settings** and choose them in the game's menu.
+   - **Nothing to edit?** Some games use binary files or store settings online. For those, the panel shows **Recommended settings ready**: press **Show Settings** and choose them in the game's menu, or let the AI do it with **Let AI Set These in the Game**.
 6. **Measure.** It records the game's real frame rate before and after the changes and shows whether they helped.
 
 ## Install
@@ -26,10 +26,25 @@ A Decky Loader plugin that tunes each game's graphics config files for the best 
 | --- | --- |
 | Steam game with a settings file or registry values | Optimized automatically |
 | Epic, GOG or Amazon through Heroic, Lutris games, and `.exe` files, if you added them to Steam | The same |
-| Any other PC game in your Steam library | You get a list of settings to choose in its menu |
+| Any other PC game in your Steam library | You get a list of settings, and the AI can choose them in the game's menu for you |
 | A game the AI finds nothing reliable about | It says so instead of guessing |
 
 Emulated games and store launchers are left alone.
+
+## Let the AI use the game's menu
+
+For games whose settings cannot be edited from outside. Game Mode only.
+
+1. Press **Optimize Now**, so there is a list of recommended settings.
+2. Start the game and wait for its main menu.
+3. Open the panel and press **Let AI Set These in the Game**. The Steam menu closes and the AI starts. Let go of the controls.
+
+It looks at a picture of the game, presses a few keys, and looks again, until the settings are chosen. Then it applies them, leaves the page and opens it again to check that the game kept them. Expect one to three minutes. **To stop it, open the Steam menu**: input only goes to the game while the game is in front.
+
+- The panel lists every changed setting with its old value, and the settings it could not set. **Restore Original Backup** cannot undo changes made in a menu, so use that list.
+- Pictures of the game go to your AI provider while it works, and only then. With a free Gemini key, Google may use them to improve its products. They are not kept on the device.
+- Gemini uses its fast Flash-Lite models for this. Their free allowance is separate from the one for optimizing and, at the time of writing, about 500 pictures a day. One run takes 15 to 60. Other providers use your normal model, which must accept pictures.
+- It works through keyboard and mouse input, so a game that only listens to a controller cannot be operated.
 
 ## Did it help? FPS before and after
 
@@ -107,13 +122,15 @@ These are enforced in code, whatever the AI answers:
 - New settings are added only to Unreal's per-user `Engine.ini`, and only from a short list of numeric console variables.
 - When an upscaler or frame generator is found: motion blur, film grain, chromatic aberration, depth of field and V-Sync are turned off, and in-game frame generation is turned off if an external one is present. If OptiScaler uses the game's own frame generation as its input, that stays available.
 - No FPS cap below your display's refresh rate.
+- In a game's menu: starts only when you press the button, and never in a game with known anti-cheat files. It never activates items named like a store, purchase, new game, delete, reset, quit, account or online play. It confirms or changes an item only after a picture showed that this item is highlighted. These checks rely on the AI reading the picture correctly, so stay nearby.
 
 **Restore Original Backup** puts the first originals back and stops automatic runs for that game until you press **Optimize Now**.
 
 ## Limits
 
 - Games started from outside Steam are not noticed. Add them to Steam first.
-- Settings in binary files, encrypted files or on a server cannot be edited. Those games get recommendations instead.
+- Settings in binary files, encrypted files or on a server are not edited, because a wrong byte can break them. Those games get recommendations, which the AI can choose in the game's menu.
+- Not every anti-cheat leaves files that the plugin can recognize. Do not let the AI use the menu of an online competitive game.
 - Some games reset their files or ignore registry values at startup. The FPS comparison shows whether the changes had an effect.
 - Named options such as `DepthOfField=High` are only turned off when the AI knows the right word for that game.
 - The plugin reports slower results but does not undo them by itself. Use **Restore Original Backup**.
@@ -143,6 +160,8 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `py_modules/autoopt/detector.py` | Steam libraries, hardware, config files, plugin stack |
 | `py_modules/autoopt/shortcuts.py` | Non-Steam games: Heroic, Lutris and plain `.exe` |
 | `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
+| `py_modules/autoopt/screen.py` | Pictures of the game and input, through gamescope and X11 |
+| `py_modules/autoopt/menu.py` | The AI in a game's menu, and its rules |
 | `py_modules/autoopt/search.py` | Web research |
 | `py_modules/autoopt/ai_client.py` | AI providers |
 | `py_modules/autoopt/prompt.py` | Prompt |

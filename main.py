@@ -114,5 +114,11 @@ class Plugin:
         queued = await self.engine.enqueue(str(appid), "manual")
         return {"ok": queued, "message": "Queued" if queued else "Already queued, or not installed"}
 
+    async def menu_start(self, appid: str) -> dict:
+        return await self.engine.menu_start(str(appid))
+
+    async def menu_stop(self) -> None:
+        await self.engine.menu_stop()
+
     async def restore(self, appid: str) -> dict:
         return await self.engine.restore(str(appid))

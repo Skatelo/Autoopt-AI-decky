@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
 import time
@@ -20,6 +21,10 @@ DEFAULT_MODELS = {
     "deepseek": "deepseek-flash",
     "openrouter": "~google/gemini-helium-latest",
 }
+# For pictures of a menu, which takes dozens of them: 1 second per answer instead of 30, and 500 free requests a day
+# instead of 20. Each has its own limits, so they take turns when one is busy. The normal model is never used up for this.
+_PICTURE_MODELS = {"gemini": ("gemini-flash-lite-latest", "gemini-3.1-flash-lite")}
+PICTURE_RETRIES = 5
 # provider: (model list URL, pattern for released models of the same family, version of the default above).
 # Google's own "gemini-flash-latest" is not used: it can lag behind the newest family.
 _FAMILIES = {
@@ -36,6 +41,7 @@ _FAMILIES = {
 MODEL_CHECK_SECONDS = 24 * 3600
 _newest: dict[str, tuple[str, float]] = {}  # provider: (model, time checked)
 TIMEOUT = 180
+PICTURE_TIMEOUT = 60
 MAX_OUTPUT = 16_000
 
 
@@ -100,13 +106,24 @@ def _auth(provider: str, key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
-def _request(settings: Settings, model: str, system: str, prompt: str, schema: dict | None, search: bool):
+def _request(
+    settings: Settings, model: str, system: str, prompt: str, schema: dict | None, search: bool, image: bytes | None = None
+):
     """Build (url, headers, body) for the selected provider."""
     provider = settings.provider
     headers = _auth(provider, settings.api_keys.get(provider, ""))
+    content: str | list = prompt
+    if image:  # PNG
+        data = base64.b64encode(image).decode()
+        text_type, picture = {
+            "gemini": ("text", {"type": "image", "data": data, "mime_type": "image/png"}),
+            "claude": ("text", {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}),
+            "openai": ("input_text", {"type": "input_image", "image_url": f"data:image/png;base64,{data}"}),
+        }.get(provider, ("text", {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}))
+        content = [{"type": text_type, "text": prompt}, picture]
 
     if provider == "gemini":
-        body = {"model": model, "input": prompt, "system_instruction": system, "store": False}
+        body = {"model": model, "input": content, "system_instruction": system, "store": False}
         if search:
             body["tools"] = [{"type": "google_search"}]
         if schema:
@@ -116,21 +133,21 @@ def _request(settings: Settings, model: str, system: str, prompt: str, schema: d
     if provider == "claude":
         body = {
             "model": model, "max_tokens": MAX_OUTPUT, "system": system,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [{"role": "user", "content": content}],
         }
         if schema:
             body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
         return "https://api.anthropic.com/v1/messages", headers, body
 
     if provider == "openai":
-        body = {"model": model, "instructions": system, "input": prompt, "store": False}
+        body = {"model": model, "instructions": system, "input": [{"role": "user", "content": content}] if image else content, "store": False}
         if schema:
             body["text"] = {"format": {"type": "json_schema", "name": "plan", "strict": True, "schema": schema}}
         return "https://api.openai.com/v1/responses", headers, body
 
     body = {
         "model": model,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
     }
     if schema:
         body["response_format"] = {"type": "json_object"}
@@ -202,17 +219,19 @@ def _explain(error: net.HttpError, settings: Settings) -> AIError:
 
 
 async def complete(
-    settings: Settings, system: str, prompt: str, *, schema: dict | None = None, search: bool = False, retries: int = 2
+    settings: Settings, system: str, prompt: str, *, schema: dict | None = None, search: bool = False, retries: int = 2,
+    image: bytes | None = None,
 ) -> Answer:
     if not settings.ready():
         raise KeyProblem("No API key saved for this provider")
     provider = settings.provider
-    model = await _pick_model(settings)
+    quick = _PICTURE_MODELS.get(provider, ()) if image and not settings.models.get(provider) else ()
+    model = quick[0] if quick else await _pick_model(settings)
     attempt = 0
     while True:
-        url, headers, body = _request(settings, model, system, prompt, schema, search)
+        url, headers, body = _request(settings, model, system, prompt, schema, search, image)
         try:
-            data = await net.request_json("POST", url, headers=headers, json_body=body, timeout=TIMEOUT)
+            data = await net.request_json("POST", url, headers=headers, json_body=body, timeout=PICTURE_TIMEOUT if image else TIMEOUT)
             answer = _parse(provider, data)
         except net.NetworkError as error:
             problem: AIError = Unavailable(f"Network problem: {settings.redact(str(error))[:200]}")
@@ -226,7 +245,7 @@ async def complete(
                 # Older models and custom servers may lack JSON mode. The answer is validated anyway.
                 schema = None
                 continue
-            if error.status in (403, 404) and not settings.models.get(provider) and model != DEFAULT_MODELS[provider]:
+            if error.status in (403, 404) and not quick and not settings.models.get(provider) and model != DEFAULT_MODELS[provider]:
                 # Listed, but this account cannot use it yet.
                 model = DEFAULT_MODELS[provider]
                 _newest[provider] = (model, time.time())
@@ -238,6 +257,11 @@ async def complete(
                 raise AIError("The model returned an empty answer")
             answer.model = model
             return answer
+        if quick and not isinstance(problem, KeyProblem) and attempt < PICTURE_RETRIES and (wait <= 30 or not attempt):
+            attempt += 1
+            model = quick[attempt % len(quick)]
+            await asyncio.sleep(1 if attempt % len(quick) else wait)
+            continue
         if not isinstance(problem, Unavailable) or attempt >= retries or wait > 30:
             raise problem
         attempt += 1

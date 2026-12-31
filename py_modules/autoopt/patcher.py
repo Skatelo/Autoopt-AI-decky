@@ -59,7 +59,7 @@ PLAN_SCHEMA = {
 }
 
 
-def _json_answer(text: str, wanted: str) -> dict:
+def json_answer(text: str, wanted: str) -> dict:
     text = text.strip()
     fence = re.fullmatch(r"```(?:json)?\s*\n(.*)\n```", text, re.S)
     try:
@@ -80,7 +80,7 @@ def _summary(plan: dict) -> dict:
 
 
 def parse_plan(text: str) -> dict:
-    plan = _json_answer(text, "edits")
+    plan = json_answer(text, "edits")
     if len(plan["edits"]) > MAX_EDITS:
         raise PlanError("answer has too many edits")
     edits = []
@@ -121,7 +121,7 @@ ADVICE_SCHEMA = {
 
 def parse_advice(text: str) -> dict:
     """Settings for the player to choose in the game's own menu."""
-    plan = _json_answer(text, "settings")
+    plan = json_answer(text, "settings")
     settings = []
     for item in plan["settings"][:MAX_ADVICE]:
         fields = [item.get(name) if isinstance(item, dict) else None for name in ("name", "value", "reason")]

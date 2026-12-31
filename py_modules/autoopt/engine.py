@@ -7,7 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import ai_client, detector, fps, patcher, prompt, search, shortcuts
+from . import ai_client, detector, fps, menu, patcher, prompt, screen, search, shortcuts
 from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
@@ -53,6 +53,7 @@ class Engine:
         self._tasks: list[asyncio.Task] = []
         self._meters: dict[str, tuple[asyncio.Task, fps.Meter, str]] = {}  # running games being measured
         self._fps_problem = ""
+        self._menu: tuple[str, asyncio.Task] | None = None  # the game whose menu the AI is using
 
     # ------------------------------------------------------------ lifecycle
 
@@ -65,6 +66,8 @@ class Engine:
                 record["status"] = "error"
                 record["message"] = "Interrupted. It will be retried."
                 record["retry_at"] = patcher.now()
+            if record.get("menu", {}).get("running"):
+                record["menu"].update(running=False, message="Interrupted")
         self.hardware = await asyncio.to_thread(detector.detect_hardware)
         self._log.info("Hardware: %s, %s, %s Hz", self.hardware["name"], self.hardware["gpu"], self.hardware["refresh_hz"])
         self._tasks = [
@@ -75,6 +78,7 @@ class Engine:
         ]
 
     async def stop(self) -> None:
+        await self.menu_stop()
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -186,7 +190,7 @@ class Engine:
             self._missing[appid] = self._missing.get(appid, 0) + 1 if gone else 0
             if self._missing[appid] >= 2 and record.get("status") != "uninstalled":
                 self.store.known.discard(appid)
-                record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], ran=False)
+                record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], menu={}, ran=False)
                 self.store.save()
 
     async def keys_changed(self) -> None:
@@ -425,6 +429,69 @@ class Engine:
             self._log.info("Search: %s", settings.redact(note))
         return results
 
+    # ------------------------------------------------------------ the game's own menu
+
+    async def menu_start(self, appid: str) -> dict:
+        """Let the AI choose the recommended settings in the menu of the running game."""
+
+        def no(message: str) -> dict:
+            return {"ok": False, "message": message}
+
+        game, record = self.installed.get(appid), self.store.games.get(appid, {})
+        if not game or not record.get("advice"):
+            return no("Press Optimize Now first")
+        if not self.settings.ready():
+            return no("Add an AI API key first")
+        if not await self._in_use(appid):
+            return no("Start the game, wait for its main menu, then press this again.")
+        scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
+        if scan.anticheat:
+            return no("This game has anti-cheat, which could mistake this for a cheat. Please choose the settings yourself.")
+        if self._menu:
+            return no("The AI is already using a game's menu")
+        self._menu = appid, asyncio.create_task(self._use_menu(game, record["advice"]))
+        return {"ok": True, "message": "Close the Steam menu and let go of the controls. Open it again to stop."}
+
+    async def menu_stop(self) -> None:
+        if self._menu:
+            task = self._menu[1]
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _use_menu(self, game: detector.Game, goals: list[dict]) -> None:
+        appid, run, problem = game.appid, menu.Run(goals), "Stopped."
+
+        async def report(text: str) -> None:
+            await self._set(appid, menu={"running": True, "message": text, "changes": run.changes, "left": []})
+
+        try:
+            await self._stop_measuring(appid)  # this session still belongs to the old settings
+            await report("Waiting for the game to be in front")
+            async with screen.Screen(appid) as view:
+                problem = await run.play(self.settings, view, game.name, report, self._log)
+        except asyncio.CancelledError:
+            pass  # stopped by the player or by Decky; what was done so far is still recorded
+        except screen.NotInFront:
+            problem = "Stopped, because the game was no longer in front."
+        except (screen.Unavailable, ai_client.AIError, patcher.PlanError) as error:
+            problem = self.settings.redact(str(error))
+        except Exception as error:
+            self._log.error("Menu of %s: %s", appid, self.settings.redact(repr(error)))
+            problem = "Unexpected error, see the plugin log"
+        finally:
+            self._menu = None
+        changes, record = run.changes, self.store.games[appid]
+        count = f"{len(changes)} setting{'' if len(changes) == 1 else 's'} changed"
+        if changes and not run.confirmed:
+            count += " on screen, but check in the game that they were saved"
+        self._log.info("Menu of %s: %s, not set: %s. %s", appid, count, ", ".join(run.left) or "none", problem)
+        if changes:  # new settings need a new measurement
+            record.update(tuned=True, fps={"before": record.get("fps", {}).get("before")})
+        await self._set(
+            appid, toast=f"{game.name}: {count}. {problem}".strip(),
+            menu={"running": False, "message": f"{count}. {problem}".strip(), "changes": changes, "left": run.left},
+        )
+
     # ------------------------------------------------------------ measuring
 
     @staticmethod
@@ -436,7 +503,8 @@ class Engine:
         running = await asyncio.to_thread(detector.running_games)
         for appid in self._meters.keys() - running:
             await self._stop_measuring(appid)
-        for appid in (running & self.installed.keys()) - self._meters.keys():
+        in_menu = {self._menu[0]} if self._menu else set()
+        for appid in (running & self.installed.keys()) - self._meters.keys() - in_menu:
             record = self.store.games.get(appid, {})
             phase = "after" if self._tuned(record) else "before"
             done = fps.Meter(record.get("fps", {}).get(phase)).seconds

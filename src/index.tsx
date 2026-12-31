@@ -3,6 +3,7 @@ import {
   ButtonItem,
   DropdownItem,
   Field,
+  Navigation,
   PanelSection,
   PanelSectionRow,
   Router,
@@ -29,6 +30,8 @@ import {
   UPDATE_EVENT,
   forgetKey,
   getState,
+  menuStart,
+  menuStop,
   reoptimize,
   restore,
   saveKeys,
@@ -180,6 +183,46 @@ function ChangeList({ game }: { game: GameRecord }) {
             </Field>
           </PanelSectionRow>
         ))}
+    </>
+  );
+}
+
+function MenuControl({ game, act }: { game: GameRecord; act: (action: Promise<Result>) => Promise<void> }) {
+  const menu = game.menu ?? {};
+  if (!menu.running && !(game.status === "advice" && game.advice?.length)) return null;
+  const start = async () => {
+    const result = await menuStart(game.appid);
+    if (result.ok) Navigation.CloseSideMenus(); // the AI needs the game in front
+    return result;
+  };
+  return (
+    <>
+      <PanelSectionRow>
+        <ButtonItem
+          layout="below"
+          description={
+            menu.running ? undefined : "Start the game and wait for its main menu first. Pictures of the game are sent to your AI provider while it works."
+          }
+          onClick={() => (menu.running ? menuStop() : act(start()))}
+        >
+          {menu.running ? "Stop the AI" : "Let AI Set These in the Game"}
+        </ButtonItem>
+      </PanelSectionRow>
+      {menu.message && (
+        <PanelSectionRow>
+          <Field focusable highlightOnFocus childrenLayout="below" label={menu.running ? "AI is using the menu" : "AI in the game's menu"}>
+            <div style={{ width: "100%", textAlign: "left", fontSize: 12, overflowWrap: "anywhere", lineHeight: 1.45 }}>
+              <div>{menu.message}</div>
+              {menu.changes?.map((change) => (
+                <div key={change.key}>
+                  {change.key}: {change.old} → <b>{change.new}</b>
+                </div>
+              ))}
+              {!!menu.left?.length && <div style={{ opacity: 0.8 }}>Not set: {menu.left.join(", ")}</div>}
+            </div>
+          </Field>
+        </PanelSectionRow>
+      )}
     </>
   );
 }
@@ -470,6 +513,7 @@ function Content() {
                 </Field>
               </PanelSectionRow>
             )}
+            <MenuControl game={game} act={act} />
             <ChangeList key={game.appid} game={game} />
           </>
         ) : (

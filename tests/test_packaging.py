@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 # Checked against the module list inside the Decky Loader v4.0.0 binary. Other standard
 # library modules may be missing from its frozen Python, so verify before adding one.
 FROZEN = {
-    "__future__", "asyncio", "certifi", "codecs", "collections", "dataclasses", "decky", "fcntl", "hashlib", "html",
+    "__future__", "asyncio", "base64", "certifi", "codecs", "collections", "dataclasses", "decky", "fcntl", "hashlib", "html",
     "ipaddress", "json", "logging", "math", "os", "pathlib", "re", "secrets", "socket", "sqlite3", "ssl", "stat", "struct", "tempfile", "time", "urllib", "autoopt",
 }
 

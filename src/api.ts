@@ -56,6 +56,8 @@ export interface GameRecord {
   changes?: Change[];
   /** Settings to choose in the game's own menu, for games that cannot be edited. */
   advice?: Pick<Change, "key" | "new" | "reason">[];
+  /** The last time the AI used the game's own menu. */
+  menu?: { running?: boolean; message?: string; changes?: Pick<Change, "key" | "old" | "new">[]; left?: string[] };
   fps?: FpsReport | null;
   time?: number;
   has_backup?: boolean;
@@ -113,4 +115,6 @@ export const phoneStop = callable<[url: string], void>("phone_stop");
 export const gameClosed = callable<[appid: string], void>("game_closed");
 export const launchFinished = callable<[appid: string], void>("launch_finished");
 export const reoptimize = callable<[appid: string], Result>("reoptimize");
+export const menuStart = callable<[appid: string], Result>("menu_start");
+export const menuStop = callable<[], void>("menu_stop");
 export const restore = callable<[appid: string], Result>("restore");
