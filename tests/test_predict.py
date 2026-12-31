@@ -189,23 +189,25 @@ def _meter(average, load=None, seconds=300, held=False):
 
 @pytest.mark.parametrize("meter, deck, pc", [
     (_meter(30, 98), "slow", "slow"), (_meter(30, 40), "cpu", "cpu"), (_meter(30), "slow", "slow"),
-    (_meter(40, 97), "slow", "slow"), (_meter(58, 95), "good", "more"), (_meter(90, 97), "good", "more"),
-    (_meter(60, 40), "good", "more"), (_meter(135, 97), "good", "good"),
+    (_meter(40, 97), "slow", "slow"), (_meter(58, 95), "good", "good"), (_meter(70, 97), "good", "good"),
+    (_meter(90, 97), "fast", "good"), (_meter(110, 97), "fast", "fast"), (_meter(110), "fast", "fast"),
+    (_meter(60, 40), "good", "good"), (_meter(144, 97, held=True), "fast", "fast"),
     (_meter(60, 40, held=True), "fast", "capped"), (_meter(60, held=True), "good", "capped"),
-    (_meter(60, 97, held=True), "good", "more"), (_meter(144, 40, held=True), "fast", "fast"),
+    (_meter(60, 97, held=True), "good", "good"),
     (_meter(30, 40, held=True), "capped", "capped"), (_meter(30, held=True), "capped", "capped"),
     (_meter(30, 98, held=True), "slow", "slow"), (_meter(30, 98, seconds=60), "", "")])
 def test_judging_a_play_test(meter, deck, pc):
     for saved in (meter, fps.Meter(meter.saved())):
-        assert (fps.judge(saved, 60, 60), fps.judge(saved, 60, 144)) == (deck, pc)
+        assert (fps.judge(saved, 60, 60), fps.judge(saved, 60, 102)) == (deck, pc)
 
 
 @pytest.mark.parametrize("hardware, wanted", [
     ({"model": "deck_oled", "refresh_hz": 90}, (60, 60)), ({"model": "deck_lcd", "refresh_hz": 60}, (60, 60)),
-    ({"model": "", "refresh_hz": 144}, (60, 144)), ({"refresh_hz": 30}, (30, 30)), ({}, (60, 60))])
+    ({"model": "", "refresh_hz": 144}, (60, 102)), ({"refresh_hz": 30}, (30, 30)), ({}, (60, 60))])
 def test_the_goal_fits_the_device(hardware, wanted):
     assert fps.goal(hardware) == wanted
-    assert ("NO UPPER LIMIT" in prompt.goal(wanted[0], hardware)) is (not hardware.get("model", "").startswith("deck"))
+    text, deck = prompt.goal(*wanted, hardware), hardware.get("model", "").startswith("deck")
+    assert ("every FPS limit off" in text) is not deck and ("BALANCE" in text) is (wanted[1] > wanted[0])
 
 
 @pytest.fixture
@@ -213,19 +215,23 @@ def fast_screen(rig):  # noqa: F811
     rig.hardware.update(model="generic", name="PC", refresh_hz=144)
 
 
-def test_a_pc_goes_beyond_60_but_keeps_the_last_correction(rig, play, load, fast_screen):  # noqa: F811
+def test_spare_speed_becomes_graphics_and_the_last_correction_is_kept(rig, play, fast_screen):  # noqa: F811
     async def go():
         await optimized(rig)
-        assert "NO UPPER LIMIT" in rig.asked[0]["json_body"]["input"] and "144 Hz" in rig.asked[0]["json_body"]["input"]
-        for number in range(4):
+        assert "Aim for 60 to 102 FPS" in rig.asked[0]["json_body"]["input"]
+        assert (await watched(play, 13))["test"] == "Play test: 77 FPS on average, the goal is 60 to 102. Goal reached."
+        rig.engine.store.games[APPID]["fps"].pop("after")
+        for number in range(4):  # an NVIDIA or Intel card: its load is unknown
             rig.web.routes["googleapis"] = gemini([edit("sg.TextureQuality", str(number % 2), "ScalabilityGroups")])
-            record = await watched(play, 11)
+            record = await watched(play, 8)
             if not number:
-                assert record["test"].endswith("the goal is 60 or more. AutoOpt looks for more FPS without a visible loss.")
+                assert record["test"].endswith("the goal is 60 to 102. There is room for better graphics, so AutoOpt raises some settings.")
         assert record["tunes"] == engine_module.MAX_TUNES - 1 and record["test"].endswith("Goal reached.")
+        rig.web.routes["googleapis"] = gemini(LOWER)
+        rig.engine.store.games[APPID]["fps"].pop("after", None)
+        assert (await watched(play, 25))["tunes"] == engine_module.MAX_TUNES
 
     asyncio.run(go())
-    assert len(rig.asked) == engine_module.MAX_TUNES
 
 
 def test_a_frame_limit_is_not_mistaken_for_spare_power(rig, play, load, fast_screen):  # noqa: F811

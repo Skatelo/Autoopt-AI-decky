@@ -531,7 +531,7 @@ class Engine:
     def _notes(self, appid: str, scan: detector.Scan) -> list[str]:
         """What this machine knows: the goal, the game's files, and how games really ran here."""
         (wanted, top), record = fps.goal(self.hardware), self.store.games[appid]
-        notes = [prompt.goal(wanted, self.hardware)]
+        notes = [prompt.goal(wanted, top, self.hardware)]
         if scan.engine or scan.features:
             files = f"engine: {scan.engine or 'unknown'}, built-in upscalers: {', '.join(sorted(scan.features)) or 'none found'}"
             notes.append(f"FOUND IN THE GAME'S FILES: {files}")
@@ -649,13 +649,13 @@ class Engine:
         verdict = fps.judge(meter, wanted, top)
         if not verdict:
             return
-        average = f"Play test: {meter.average:.0f} FPS on average, the goal is {wanted}{' or more' if top > wanted else ''}."
-        allowed = MAX_TUNES - (verdict in ("fast", "more"))  # the last correction is kept for a game that is too slow
+        average = f"Play test: {meter.average:.0f} FPS on average, the goal is {wanted}{f' to {top}' if top > wanted else ''}."
+        allowed = MAX_TUNES - (verdict == "fast")  # the last correction is kept for a game that is too slow
         more = self.settings.ready() and tunes < allowed and self._wanted(appid, "tune")
         if verdict == "capped":
             average += " A frame limit holds it there. Also check Frame Limit in the Performance tab of the Steam menu."
             more = more and not record.get("capped")  # a limit outside the game's settings stays, so ask only once
-        do = {"fast": "raises some settings", "more": "looks for more FPS without a visible loss", "capped": "removes limits in the game's settings"}
+        do = {"fast": "raises some settings", "capped": "removes limits in the game's settings"}
         do = "looks for better settings to choose in the menu" if advice else do.get(verdict, "lowers some settings")
         text = "This is the best AutoOpt could find." if verdict in ("slow", "cpu") else "" if verdict == "capped" else "Goal reached."
         if more and verdict != "good":

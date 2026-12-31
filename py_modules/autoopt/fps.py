@@ -200,31 +200,29 @@ class Meter:
 
 
 def goal(hardware: dict) -> tuple[int, int]:
-    """The average FPS every game should reach, and how far beyond that more FPS are worth a correction.
-
-    PCs have no upper limit, but gamescope reports only the frames that the screen showed.
-    """
+    """The balanced range of the average FPS. Below it the graphics are too heavy, far above it they are needlessly plain."""
     screen = hardware.get("refresh_hz") or 60
     wanted = min(60, screen)
-    return wanted, wanted if hardware.get("model", "").startswith("deck") else screen
+    return wanted, wanted if hardware.get("model", "").startswith("deck") else (wanted + screen) // 2
 
 
 def judge(meter: Meter, wanted: int, top: int) -> str:
     """What a play test says about the settings.
 
     "slow": too heavy for the graphics card, "cpu": too heavy for the processor, "capped": held down by a frame limit,
-    "more": reaches the goal but not the top, "fast": room for better graphics, "good": keep them,
-    "": not enough play for a conclusion.
+    "fast": room for better graphics, "good": keep them, "": not enough play for a conclusion.
     """
     if meter.seconds < MIN_SECONDS:
         return ""
     load = meter.load
+    if meter.average >= max(top, 1.25 * wanted):
+        return "fast"  # even if the graphics card is busy: it draws more frames than needed
     if meter.average >= 0.9 * top:
         return "fast" if meter.held and load is not None and load <= IDLE else "good"
     if meter.held and (load is None or load < 90):
         return "capped"
     if meter.average >= 0.9 * wanted:
-        return "more"
+        return "good"
     return "cpu" if load is not None and load <= IDLE else "slow"
 
 

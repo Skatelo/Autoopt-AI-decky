@@ -135,12 +135,9 @@ _TEST_ADVICE = {
     "visual loss, one step each, until the goal is realistic. Raise nothing.",
     "cpu": "That is below the goal, but the graphics card is not busy, so the processor is the limit. Lower what loads the "
     "processor: crowds, view and shadow distance, object density, physics. Leave textures and anti-aliasing as they are.",
-    "fast": "The FPS sit at their limit while the graphics card has room. Raise the settings that improve the picture most, "
-    "one step each, and only ones that load the graphics card. Lower nothing.",
-    "more": "That reaches 60, but the hardware should give as many FPS as it can. Lower the settings that cost the most FPS for the "
-    "least visible loss while playing, one step each: with shadows, global illumination, reflections, volumetrics or effects at their "
-    "highest value, that value is rarely worth its cost. If the graphics card is less than 65% busy, the processor is the limit: lower crowds, view and shadow "
-    "distance. Keep textures, anti-aliasing and models as they are. Change nothing only if all of these are lowered already.",
+    "fast": "That is faster than needed, so the balance is off: spend the spare speed on better graphics. Raise the settings that improve "
+    "the picture most, one step each, and only ones that load the graphics card. The goal must stay safe, so raise less if the FPS are "
+    "only a little above it. Lower nothing.",
     "capped": "Something holds the FPS at this value, not the hardware. Switch off every FPS limit and V-Sync that is on in the "
     "settings listed in this prompt, even if it was changed before: the game may have reset it. Change nothing else, because these FPS do "
     "not show what the hardware can do.",
@@ -148,7 +145,7 @@ _TEST_ADVICE = {
 }
 
 
-def goal(wanted: int, hardware: dict) -> str:
+def goal(wanted: int, top: int, hardware: dict) -> str:
     text = (
         f"GOAL: at least {wanted} FPS on average in demanding scenes, without stutter, at the best graphics that allow it. If this game "
         "cannot get there on this hardware, come as close as possible: use the game's own upscaler (Quality, then Balanced) and lower "
@@ -156,11 +153,14 @@ def goal(wanted: int, hardware: dict) -> str:
     )
     if hardware.get("model", "").startswith("deck"):
         return text
-    return (
-        f"{text}\nNO UPPER LIMIT: beyond {wanted}, aim for as many FPS as this hardware can give, so skip settings that cost much and "
-        "are hardly seen. Switch every FPS limit off (unlimited, or the highest value offered) and V-Sync off. Only when even demanding "
-        f"scenes should stay above the {hardware.get('refresh_hz') or 60} Hz of the screen does the rest go into better graphics."
-    )
+    text += "\nSwitch every FPS limit off (unlimited, or the highest value offered)."
+    if top > wanted:
+        text += (
+            f" Switch V-Sync off.\nBALANCE: graphics and FPS count equally. Aim for {wanted} to {top} FPS in demanding scenes. If this "
+            "hardware would run the game much faster than that, the graphics are set too low: raise them. If it would run slower, lower "
+            "what costs much and is hardly seen."
+        )
+    return text
 
 
 def play_test(meter: Meter, verdict: str, record: dict) -> str:
