@@ -6,7 +6,7 @@ import re
 
 from .detector import Game, words
 from .drivers import OPTIONS
-from .fps import Meter
+from .fps import REAL_FPS, Meter
 from .patcher import Context, Entry, is_editable, options_for
 from .search import Result, device
 
@@ -203,8 +203,8 @@ def play_test(meter: Meter, verdict: str, record: dict, multiplier: int = 1) -> 
     text = f"PLAY TEST of this game on this machine, with its settings as they are now: {meter}. "
     if multiplier > 1:
         text += (
-            f"These are real frames; frame generation showed {multiplier} times as many. The goal for real frames is 40 FPS, because fewer "
-            "of them cause ghosting. "
+            f"These are real frames; frame generation showed {multiplier} times as many. The goal is {REAL_FPS} real FPS, or as many as the "
+            "screen has room for, because fewer of them cause ghosting. "
         )
     text += _TEST_ADVICE[verdict]
     done = record.get("changes") or (record.get("menu") or {}).get("changes") or []

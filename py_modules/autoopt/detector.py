@@ -707,6 +707,10 @@ def _tool_profile(path: Path, name: str, fallback: str, game: Game, exes: set[st
     return next(filter(lists_game, profiles), {}) or next((item for item in profiles if fallback and item.get("name") == fallback), {})
 
 
+# MAKO's own settings that decide about trails, and what it does if they are not in the profile.
+_MAKO = {"mako_fg_mode": "balanced", "fg_camera_input": "off", "fg_motion_boost": "off", "hdr_quality": "performance"}
+
+
 def _tool_settings(profile: dict, model: str = "") -> dict:
     """What decides about ghosting. ``multiplier`` 0: not fixed, so the number of real frames is unknown.
     ``model``: the default model of the tool. Each model has its own switch for less work and more ghosting."""
@@ -721,15 +725,49 @@ def _tool_settings(profile: dict, model: str = "") -> dict:
     if multiplier < 2 or profile.get("frame_generation_enabled") is False or profile.get("frame_generation_provisioned") is False:
         return {"frame_gen": False}  # MAKO can be used for scaling alone
     varies = profile.get("adaptive") is True or number("partitioned_real_fps", 0) or number("frame_generation_refresh_threshold", 0)
+    own = {key: str(profile.get(key, default)) for key, default in _MAKO.items()} if model else {}
     model = profile.get("frame_generation_model") or profile.get("model") or model
+    if model == "lossless-scaling":  # MAKO's name for all of them
+        model = str(profile.get("lsfg_model", "lsfg-3.1"))
     if model == "mako-fg":
         light = profile.get("mako_fg_mode") in ("performance", "extra-performance")
     else:
-        light = profile.get("performance_mode") is True and model != "lsfg-4.0"
+        light = profile.get("performance_mode") is True and not model.startswith("lsfg-4")  # it has no lighter version
     return {
-        "multiplier": 0 if varies else multiplier, "flow_scale": number("flow_scale", 0),
-        "light": light or profile.get("ultra_performance") is True,
+        "multiplier": 0 if varies else multiplier, "flow_scale": round(number("flow_scale", 0), 2),
+        "light": light or profile.get("ultra_performance") is True, "ultra": profile.get("ultra_performance") is True, "model": model,
+        **own,
     }
+
+
+def mako_live(home: Path, appid: str, proc: Path = Path("/proc")) -> dict | None:
+    """What MAKO is doing in the running game right now. It says so in a file of its own, one for each window of the game.
+
+    That is more than its settings tell: which profile is in use, what was changed while playing, and whether it works at all.
+    """
+    ids = {appid, str(int(appid) << 32 | 0x2000000)}  # the second one is how Steam names a game that is not from Steam
+    newest, found = -1, None
+    for path in home.glob(".config/mako-render/runtime-state/*-frame-generation-*.json"):
+        try:
+            state = json.loads(_read(path))
+            environment = (proc / str(int(state["pid"])) / "environ").read_bytes().decode("utf-8", "replace").split("\0")
+            profile, active, time = dict(state["applied"]), state["frame_generation_active"] is True, int(state["updated_unix_ms"])
+            asked = dict(state["requested"]).get("frame_generation_enabled") is True
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # an older MAKO, or a game that just closed
+        mine = {value for name, _, value in (item.partition("=") for item in environment) if name in ("SteamAppId", "SteamGameId")}
+        if state.get("schema_version") != 5 or not mine & ids or time <= newest:
+            continue
+        # Whether it pauses at this refresh rate is known here: it is active, or not.
+        settings = _tool_settings({**profile, "frame_generation_refresh_threshold": 0}, "mako-fg") if active else {"frame_gen": False}
+        if not active and asked and state.get("phase") == "failed":
+            settings["problem"] = str(state.get("error") or state.get("reason") or "no reason given")[:160]
+        for key in _MAKO.keys() - profile.keys():
+            settings.pop(key, None)  # not told here, so what the profile says stays true
+        if settings.get("model") == "mako-fg" and not settings["ultra"]:
+            settings.pop("light")  # its mode is one of those
+        newest, found = time, {"frame_gen": active, **settings}
+    return found
 
 
 def _named(pattern: str, text: str) -> str:

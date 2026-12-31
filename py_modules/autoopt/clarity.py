@@ -10,10 +10,11 @@ a second generator.
 """
 from __future__ import annotations
 
-from .fps import MIN_SECONDS, REAL_FPS, Meter
+from .fps import MIN_SECONDS, Meter
 
-ENOUGH = 0.9 * REAL_FPS  # the same tolerance as in fps.judge
 FLOW, LOW_FLOW = 0.8, 0.7  # the default of MAKO and of the LSFG-VK plugin for Decky, and clearly less
+SPARE = 85  # percent: a graphics card less busy than this has time for a better model
+MINIMUM = 40  # real FPS. The goal in fps.REAL_FPS is higher, this is where its tolerance ends
 
 
 def generators(stack: list[dict]) -> list[dict]:
@@ -44,6 +45,9 @@ def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
         names = " and ".join(names)
         found.append(f"{names} both add frames to this game. Guessing from guessed frames causes strong ghosting: keep one of them.")
         return found
+    for item in record.get("stack", []):
+        if item.get("problem"):
+            found.append(f"{item['name']} is on for this game, but made no frames the last time. It says: {item['problem']}")
     if any(item.get("hudfix") is False for item in tools):
         found.append(
             "OptiScaler makes its frames from the upscaler here, and HUDFix is off, so text and markers can smear. Turn HUDFix on in "
@@ -51,20 +55,41 @@ def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
         )
     if multiplier < 2 or real.seconds < MIN_SECONDS:
         return found
-    name = tools[0]["name"] if tools else "the game's frame generation"
-    if real.average < ENOUGH:
-        text = f"Only about {real.average:.0f} FPS are real, the rest is generated. Below {REAL_FPS} real FPS, ghosting is easy to see."
+    name, tool = tools[0]["name"] if tools else "the game's frame generation", tools[0] if tools else {}
+    if real.average < MINIMUM:
+        text = f"Only about {real.average:.0f} FPS are real, the rest is generated. Below {MINIMUM} real FPS, ghosting is easy to see."
         if multiplier > 2:
             text += f" Set {name} to 2x: fewer guessed frames between two real ones."
-        elif screen // multiplier < REAL_FPS:
+        elif screen // multiplier < MINIMUM:
             text += f" A {screen} Hz screen has room for {screen // multiplier} real FPS at 2x, so the picture is cleaner without frame generation."
+        if tool.get("model") == "mako-fg" and tool.get("fg_motion_boost") == "off":
+            text += " Until then, Motion Boost on Medium in MAKO makes turns look smoother, but moving things softer."
         found.append(text)
     elif tools:
         better = []
-        if 0 < tools[0].get("flow_scale", 0) < LOW_FLOW:
-            better.append(f"raise Flow Scale from {tools[0]['flow_scale']:.0%} to {FLOW:.0%}")
-        if tools[0].get("light"):
-            better.append("choose a quality mode instead of the performance mode")
+        if tool.get("ultra"):  # it sets the other two by itself
+            better.append("switch Ultra Performance off")
+        else:
+            if 0 < tool.get("flow_scale", 0) < LOW_FLOW:
+                better.append(f"raise Flow Scale from {tool['flow_scale']:.0%} to {FLOW:.0%}")
+            if tool.get("light"):
+                better.append("choose a quality mode instead of the performance mode")
         if better:
             found.append(f"For less ghosting, {' and '.join(better)} in {name}. It costs a little speed.")
+        elif tool["id"] == "mako" and real.load is not None and real.load <= SPARE:
+            found += _better_mako(tool, real.load)
     return found
+
+
+def _better_mako(tool: dict, load: int) -> list[str]:
+    """What MAKO itself advises against trails, once the graphics card has time for it."""
+    room = f"The graphics card is only {load}% busy, so there is room for a cleaner picture."
+    if tool.get("model") == "mako-fg":
+        if tool.get("mako_fg_mode") == "balanced":
+            return [f"{room} If you see trails when the view turns quickly, set MAKO FG Mode to Quality in MAKO."]
+        if tool.get("mako_fg_mode") == "quality" and tool.get("fg_camera_input") == "off":
+            return [f"{room} If you still see trails when the view turns quickly, set Camera Control in MAKO to what turns the camera. "
+                    "If it gets worse, set it back to Off."]
+    elif tool.get("model") and tool.get("hdr_quality") == "performance":
+        return [f"{room} If you play in HDR, set HDR Quality to Balanced in MAKO: Performance looks for motion at half the Flow Scale there."]
+    return []

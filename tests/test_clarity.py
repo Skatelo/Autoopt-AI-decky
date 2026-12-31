@@ -170,7 +170,7 @@ def test_real_frames_are_what_is_left_without_the_generated_ones():
     assert _meter(90, held=True).real(3).held
 
 
-@pytest.mark.parametrize("screen, multiplier, wanted", [(60, 2, 30), (90, 2, 40), (144, 2, 40), (90, 3, 30), (144, 3, 40)])
+@pytest.mark.parametrize("screen, multiplier, wanted", [(60, 2, 30), (90, 2, 45), (144, 2, 45), (90, 3, 30), (120, 3, 40), (144, 3, 45)])
 def test_the_goal_leaves_room_for_generated_frames(screen, multiplier, wanted):
     assert fps.goal({"refresh_hz": screen, "model": "deck_oled"}, multiplier) == (wanted, wanted)
 
@@ -204,7 +204,7 @@ def test_frame_generation_is_not_talked_down_on_a_fast_screen():
 
 
 @pytest.mark.parametrize("tips", [
-    _tips([MAKO], 2, 60), _tips([MAKO], 2, 38), _tips([{**MAKO, "flow_scale": .7}], 2, 60), _tips([MAKO], 0, 20), _tips([MAKO], 2, 0),
+    _tips([MAKO], 2, 60), _tips([MAKO], 2, 41), _tips([{**MAKO, "flow_scale": .7}], 2, 60), _tips([MAKO], 0, 20), _tips([MAKO], 2, 0),
     _tips([], 1, 20), _tips([{**MAKO, "active": False}, LSFG], 2, 60), _tips([MAKO, {**MAKO, "id": "multiframegen", "name": "M"}], 2, 60),
     _tips([], 2, 60, own_framegen=True, fitted=["The game's frame generation"])])
 def test_no_tip_without_a_reason(tips):
@@ -222,7 +222,7 @@ def test_play_tests_count_real_frames(rig, play):  # noqa: F811
         await optimized(rig)
         rig.web.routes["googleapis"] = gemini([])
         record = await watched(play, 20)  # 50 FPS on screen
-        assert record["test"] == "Play test: 25 real FPS on average, the goal is 40. AutoOpt found nothing better to change."
+        assert record["test"] == "Play test: 25 real FPS on average, the goal is 45. AutoOpt found nothing better to change."
         assert record["picture"][0].startswith("Only about 25 FPS are real")
         request = rig.asked[-1]["json_body"]["input"]
         assert "25 FPS average" in request and "frame generation showed 2 times as many" in request
@@ -287,7 +287,7 @@ def test_the_games_own_generated_frames_are_not_counted(rig, play):  # noqa: F81
     async def go():
         await optimized(rig)
         rig.web.routes["googleapis"] = gemini([])
-        assert (await watched(play, 20))["test"].startswith("Play test: 25 real FPS on average, the goal is 40.")
+        assert (await watched(play, 20))["test"].startswith("Play test: 25 real FPS on average, the goal is 45.")
         assert "own frame generation is on" in rig.asked[-1]["json_body"]["input"]
 
     asyncio.run(go())

@@ -82,6 +82,7 @@ class Engine:
         self._lock = asyncio.Lock()  # one writer at a time: optimize or restore
         self._tasks: list[asyncio.Task] = []
         self._meters: dict[str, tuple[asyncio.Task, fps.Meter, str]] = {}  # running games being measured
+        self._live: dict[str, dict] = {}  # what MAKO said it was doing in them
         self._fps_problem = ""
         self._menu: tuple[str, asyncio.Task] | None = None  # the game whose menu the AI is using
         self.clock = drivers.Clock()
@@ -726,7 +727,14 @@ class Engine:
     def _stack(self, game: detector.Game, scan: detector.Scan) -> list[dict]:
         """The tools at work in this game, and the one only the player knows about."""
         stack = detector.detect_stack(self.home, self.decky_home, self.steam, game, scan)
-        multiplier = self.store.games.get(game.appid, {}).get("framegen", 0)
+        record = self.store.games.get(game.appid, {})
+        if mako := next((item for item in stack if item["id"] == "mako"), None):
+            saved = {key: value for key, value in mako.items() if key != "evidence"}
+            if live := self._live.pop(game.appid, None):
+                record["mako"] = {"saved": saved, "live": live}
+            if (seen := record.get("mako") or {}).get("saved") == saved:  # until its settings are changed again
+                mako.update(seen["live"], active=True)
+        multiplier = record.get("framegen", 0)
         if multiplier > 1 and not clarity.generators(stack) and not _own_framegen(scan):
             stack.append({
                 "id": "other", "name": "Another frame generator", "active": True, "evidence": ["chosen by the player"],
@@ -772,6 +780,10 @@ class Engine:
         load = await asyncio.to_thread(detector.gpu_busy) if self._meters else None
         for _, meter, _ in self._meters.values():
             meter.add_load(load)
+        for appid, (_, meter, _) in self._meters.items():
+            if meter.frames and (live := await asyncio.to_thread(detector.mako_live, self.home, appid)):
+                if self._live.setdefault(appid, live) != live:
+                    self._live[appid] = {**live, "frame_gen": True, "multiplier": 0}  # changed while playing: no single number fits
         if len(self._meters) == 1:
             await self._tune_clock(next(iter(self._meters)))
         in_menu = {self._menu[0]} if self._menu else set()
@@ -782,6 +794,7 @@ class Engine:
                 record["fps"].pop("after")  # says nothing about the settings, so the limit may be gone now: measure again
             done = fps.Meter(record.get("fps", {}).get(phase)).seconds
             meter = drivers.SplitMeter()
+            self._live.pop(appid, None)
             task = asyncio.create_task(fps.measure(appid, meter, fps.MAX_SECONDS - done))
             self._meters[appid] = task, meter, phase
             self._mark_start(appid)
