@@ -42,6 +42,7 @@ import { PasteField } from "./PasteField";
 import { PhoneModal } from "./PhoneModal";
 import { PickGames } from "./PickGames";
 import { watchGames } from "./lifecycle";
+import { overlayShown, showOverlay } from "./overlay";
 
 const PROVIDERS: { data: Provider; label: string }[] = [
   { data: "gemini", label: "Gemini" },
@@ -401,6 +402,37 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
   );
 }
 
+/** Steam's own FPS counter. Steam keeps the setting, so it is read from there and not stored by the plugin. */
+function FpsOverlay() {
+  const [shown, setShown] = useState(overlayShown);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const timer = setInterval(() => setShown(overlayShown()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => setFailed(false), [shown]);
+  const change = async (on: boolean) => {
+    setBusy(true);
+    setFailed(!(await showOverlay(on)));
+    setShown(overlayShown());
+    setBusy(false);
+  };
+  return (
+    <ToggleField
+      label="Show FPS on Screen"
+      description={
+        failed || shown === undefined
+          ? "Steam did not allow this here. In Game Mode, use the Performance tab of this menu: Performance Overlay Level 1."
+          : "SteamOS's own FPS counter, shown while you play in Game Mode"
+      }
+      checked={!!shown}
+      disabled={busy || shown === undefined}
+      onChange={change}
+    />
+  );
+}
+
 function Content() {
   const [state, setState] = useState<PluginState>();
   const [failed, setFailed] = useState("");
@@ -476,6 +508,9 @@ function Content() {
             checked={settings.web_search}
             onChange={(value) => toggle("web_search", value)}
           />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <FpsOverlay />
         </PanelSectionRow>
       </PanelSection>
 

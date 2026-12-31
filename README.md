@@ -68,6 +68,13 @@ It looks at a picture of the game, presses a few keys, and looks again, until th
 - Gemini uses its fast Flash-Lite models for this. Their free allowance is separate from the one for optimizing and, at the time of writing, about 500 pictures a day. One run takes 15 to 60. Other providers use your normal model, which must accept pictures.
 - It works through keyboard and mouse input, so a game that only listens to a controller cannot be operated.
 
+## See the FPS while you play
+
+Switch on **Show FPS on Screen** at the top of the panel. It turns on the FPS counter that SteamOS already has (Performance Overlay Level 1, drawn by gamescope and MangoHud), so nothing is installed and no launch options are needed.
+
+- Steam remembers the setting. It is the same one as in the **Performance** tab of the Quick Access Menu, where levels 2 to 4 add graphics card, processor and power. A level you chose there is kept until you switch the counter off.
+- It needs Game Mode. AutoOpt's own measuring works with or without the counter, and the AI does not see it in its pictures of the game.
+
 ## Did it help? FPS before and after
 
 The plugin measures while you play and compares the original settings with the optimized ones: average FPS and the 1% low (the slowest 1% of frames, which you feel as stutter). There is nothing to turn on.
@@ -185,6 +192,7 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
 | `py_modules/autoopt/screen.py` | Pictures of the game and input, through gamescope and X11 |
 | `py_modules/autoopt/menu.py` | The AI in a game's menu, and its rules |
+| `src/overlay.ts` | Switches the FPS counter of SteamOS on and off |
 | `py_modules/autoopt/search.py` | Web research |
 | `py_modules/autoopt/ai_client.py` | AI providers |
 | `py_modules/autoopt/prompt.py` | Prompt |
