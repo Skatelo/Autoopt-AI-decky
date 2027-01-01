@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 
+from . import clarity
 from .detector import Game, words
 from .drivers import OPTIONS
 from .fps import REAL_FPS, Meter
@@ -198,12 +199,33 @@ def driver_options(names: list[str]) -> str:
     return "DRIVER OPTIONS for this graphics card. Choose only what fits this game; most games need none:\n" + "\n".join(lines)
 
 
-def play_test(meter: Meter, verdict: str, record: dict, multiplier: int = 1) -> str:
+_COMPLAINTS = {
+    clarity.SHIMMER: "shimmering or flickering edges, grass, hair or fine patterns. Fix that first: raise the quality mode of the game's upscaler "
+    "one step, or render at full resolution if the FPS goal allows it. Keep temporal anti-aliasing on. Switch extra sharpening off, because it "
+    "makes shimmer stronger. If a texture LOD or mip bias listed here is below 0, move it towards 0. Pay for this with expensive effects.",
+    clarity.OUTLINES: "bright outlines or halos around things. That is too much sharpening: set every sharpening value or filter listed here to off "
+    "or its lowest value. Do not raise sharpening anywhere.",
+    clarity.WARPING: "edges that warp, tear or break up around moving things. Guessed pixels cause that. With frame generation, more real frames "
+    "help most: reach the FPS goal even if expensive effects have to go lower. Without it, raise the quality mode of the game's upscaler one step.",
+}
+_DILATE = (
+    " OptiScaler is in use. Its makers name one fix for Unreal games that send it DLSS data, if the game runs on Direct3D 11 or OptiScaler makes "
+    "frames from the upscaler: r.NGX.DLSS.DilateMotionVectors=0 under [SystemSettings]. Add it only in an UNREAL_ENGINE_INI, and only if both fit."
+)
+
+
+def complaint(kind: int, context: Context) -> str:
+    """What the player sees and AutoOpt cannot."""
+    opti = any(item["active"] and item["id"] == "optiscaler" for item in context.stack)
+    return f"THE PLAYER SEES {_COMPLAINTS[kind]}{_DILATE if opti and kind != clarity.OUTLINES else ''}"
+
+
+def play_test(meter: Meter, verdict: str, record: dict, multiplier: int = 1, real: int = REAL_FPS) -> str:
     """The best evidence there is: how the game really ran here."""
     text = f"PLAY TEST of this game on this machine, with its settings as they are now: {meter}. "
     if multiplier > 1:
         text += (
-            f"These are real frames; frame generation showed {multiplier} times as many. The goal is {REAL_FPS} real FPS, or as many as the "
+            f"These are real frames; frame generation showed {multiplier} times as many. The goal is {real} real FPS, or as many as the "
             "screen has room for, because fewer of them cause ghosting. "
         )
     text += _TEST_ADVICE[verdict]

@@ -19,6 +19,7 @@ MIN_SECONDS = 120  # less play than this proves nothing
 IDLE = 65  # percent: a graphics card less busy than this could draw more
 CLEAR = 0.1  # a smaller change of the average can come from playing a different place
 REAL_FPS = 45  # MAKO advises extra smoothing below it. Within judge's tolerance, 40 pass: Intel's minimum for frame generation
+CLEAN_FPS = 60  # the goal if the player still sees warped edges. Intel recommends it for frame generation
 MAX_SECONDS = 1800  # per phase; more would not change the result
 
 _DISPLAY, _REGISTRY, _SYNC, _CONTROL = 1, 2, 3, 4
@@ -208,11 +209,11 @@ class Meter:
         return bool(self.frames) and near >= 0.8 * self.frames
 
 
-def goal(hardware: dict, multiplier: int = 1) -> tuple[int, int]:
+def goal(hardware: dict, multiplier: int = 1, real: int = REAL_FPS) -> tuple[int, int]:
     """The balanced range of the average FPS. Below it the graphics are too heavy, far above it they are needlessly plain."""
     screen = hardware.get("refresh_hz") or 60
     if multiplier > 1:  # real frames; the screen has to have room for the generated ones too
-        wanted = min(REAL_FPS, screen // multiplier)
+        wanted = min(real, screen // multiplier)
         return wanted, wanted
     wanted = min(60, screen)
     return wanted, wanted if hardware.get("model", "").startswith("deck") else (wanted + screen) // 2

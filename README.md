@@ -156,6 +156,26 @@ Limits: AutoOpt cannot see ghosting, it only knows its usual causes. The game's 
 
 Sources: [MAKO FG guide](https://github.com/eugeniosegala/MAKO/blob/main/engine/docs/MAKO-FG.md), [XDA's FSR 4 measurements](https://www.xda-developers.com/hacked-fsr4-onto-my-steam-deck-before-valve-could-ship-it-officially/), [NVIDIA's guide for DLSS on Linux](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/gaming.html), [dxvk-nvapi's driver settings](https://github.com/jp7677/dxvk-nvapi/wiki/Passing-driver-settings), [Epic's questions and answers about TSR](https://dev.epicgames.com/documentation/unreal-engine/temporal-super-resolution-frequently-asked-questions-for-unreal-engine).
 
+## Fewer artifacts
+
+Shimmer, bright outlines, warped edges, smeared text and coloured dots have different causes, and AutoOpt cannot see which one you have. So you tell it: **What Looks Wrong?** below the game. Three of the answers start a new optimization, the others only give tips or set a driver option.
+
+| You see | What AutoOpt does | What it tells you |
+|---|---|---|
+| Shimmer or flicker | Asks the AI for a higher upscaler quality mode, no extra sharpening and no negative texture bias | With OptiScaler and FSR 4: Non-Linear sRGB Input, which can add ghosting in some games. If FSR 4 came from AutoOpt: switch it off |
+| Bright outlines | Asks the AI to switch sharpening off | The other places that sharpen: OptiScaler, MAKO, Steam's Scaling Filter |
+| Edges warp or tear when things move | Raises the goal from 45 to 60 real FPS if the screen has room for that | 2x instead of 3x or more below about 60 real FPS, MAKO FG Mode on Quality, Borderless for XeSS frame generation |
+| Text and markers smear | | The game's own frame generation instead of one on top, OptiScaler's HUDFix Limit, 2x, MAKO FG |
+| Coloured dots or blocks | AMD on Linux: adds `RADV_DEBUG=nodisplaydcc` to the launch options | Gamescope WSI in MAKO |
+
+- **Uneven frames.** If the slowest real frames fall below half the average, generated frames jump or tear. AutoOpt then names a frame limit that your game can hold, whatever you chose above.
+- **Undo.** Set the choice back to Nothing and the driver option is removed. Changed game settings stay until you optimize again or restore the original.
+- With OptiScaler in an Unreal game, the AI may add `r.NGX.DLSS.DilateMotionVectors=0`, which OptiScaler's makers name against shimmering in Direct3D 11 games and for frames made from the upscaler.
+
+Limits: some artifacts stay. A frame generator has to guess what was hidden behind a moving object, and one that sees only the finished picture cannot tell text from background. `nodisplaydcc` is a try: MAKO uses it against coloured speckles in OpenGL games, and it was not tested against speckles in other games. What it costs in FPS is not known either, so the play test starts over when you choose it. None of this was tested on a physical device yet.
+
+Sources: [OptiScaler's wiki](https://github.com/optiscaler/OptiScaler/wiki), [MAKO's settings guide](https://github.com/eugeniosegala/MAKO/blob/main/plugin/docs/CONFIGURATION.md), [Mesa's environment variables](https://docs.mesa3d.org/envvars.html).
+
 ## Hidden cores
 
 The **Hidden Cores** section checks whether anything on this PC is switched off and could be turned on: disabled CPU threads, multithreading, disabled graphics cores, and a graphics card running with fewer PCIe lanes than its slot offers.

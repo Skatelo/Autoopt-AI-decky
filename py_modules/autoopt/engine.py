@@ -255,7 +255,7 @@ class Engine:
                 self.store.known.discard(appid)
                 record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], menu={}, ran=False,
                               picked=False, tunes=0, test="", predicted=False, driver=[], clock=None, warmup=False, picture=[],
-                              upgrade={}, upgrade_choice=AUTO, upgradable="", **_NO_COMPARISON)
+                              upgrade={}, upgrade_choice=AUTO, upgradable="", artifact=0, **_NO_COMPARISON)
                 self.store.save()
 
     async def keys_changed(self) -> None:
@@ -407,14 +407,14 @@ class Engine:
             return
         if not files:
             self._log.info("No config for %s: played=%s unreadable=%s", appid, scan.played, scan.unreadable[:5])
-            await self._advise(game, context, scan, trigger, self._notes(appid, scan))
+            await self._advise(game, context, scan, trigger, self._notes(appid, scan, context))
             return
         if not self.settings.ready():
             await self._set(appid, status="needs_key", message="Add an AI API key to optimize this game")
             return
 
         plan, sources, cited = await self._ask(
-            game, context, described, prompt.SYSTEM, patcher.PLAN_SCHEMA, patcher.parse_plan, self._notes(appid, scan)
+            game, context, described, prompt.SYSTEM, patcher.PLAN_SCHEMA, patcher.parse_plan, self._notes(appid, scan, context)
         )
 
         # ---- validate and patch in memory
@@ -572,22 +572,29 @@ class Engine:
             predicted=_predicted(plan, sources), changes=[], summary=plan["summary"], sources=sources, sources_cited=cited, **common,
         )
 
-    def _notes(self, appid: str, scan: detector.Scan) -> list[str]:
+    def _goal(self, record: dict, multiplier: int) -> tuple[int, int]:
+        """More real frames if the player sees warped edges: that is what helps most against them."""
+        return fps.goal(self.hardware, multiplier, fps.CLEAN_FPS if record.get("artifact") == clarity.WARPING else fps.REAL_FPS)
+
+    def _notes(self, appid: str, scan: detector.Scan, context: patcher.Context) -> list[str]:
         """What this machine knows: the goal, the game's files, and how games really ran here."""
         (wanted, top), record = fps.goal(self.hardware), self.store.games[appid]
         notes = [prompt.goal(wanted, top, self.hardware)]
         if scan.engine or scan.features:
             files = f"engine: {scan.engine or 'unknown'}, built-in upscalers: {', '.join(sorted(scan.features)) or 'none found'}"
             notes.append(f"FOUND IN THE GAME'S FILES: {files}")
+        if record.get("artifact") in clarity.IN_GAME:
+            notes.append(prompt.complaint(record["artifact"], context))
         if options := self._options(appid):
             notes.append(prompt.driver_options(options))
         meter = self._meter(record)
         if meter.seconds >= fps.MIN_SECONDS and (multiplier := self._multiplier(record)):
             meter = meter.real(multiplier)
-            verdict = fps.judge(meter, *fps.goal(self.hardware, multiplier))
+            wanted, top = self._goal(record, multiplier)
+            verdict = fps.judge(meter, wanted, top)
             if multiplier > 1 and verdict in ("fast", "capped"):
                 verdict = "good"  # spare speed belongs to the frame generator
-            notes.append(prompt.play_test(meter, verdict, record, multiplier))
+            notes.append(prompt.play_test(meter, verdict, record, multiplier, wanted))
         others = []
         for other in sorted(self.store.games.values(), key=lambda item: item.get("time") or 0, reverse=True):
             meter = self._meter(other)
@@ -699,7 +706,7 @@ class Engine:
         advice = record["status"] == "advice"
         if advice and record.get("unused"):
             return  # the last correction is not in the game's menu yet, so this says nothing new
-        meter, (wanted, top) = self._meter(record).real(multiplier), fps.goal(self.hardware, multiplier)
+        meter, (wanted, top) = self._meter(record).real(multiplier), self._goal(record, multiplier)
         verdict, tunes = fps.judge(meter, wanted, top), record.get("tunes", 0)
         if verdict and await self._try_upgrade(appid, record, meter, wanted, verdict):
             return
@@ -753,20 +760,44 @@ class Engine:
             await self._check_picture(appid, record)
         return {"ok": True, "message": "Saved. The next play test counts real frames this way."}
 
+    async def set_artifact(self, appid: str, kind: int) -> dict:
+        """The player tells what looks wrong. 0: nothing. What AutoOpt can do about it happens at once, the rest becomes a tip."""
+        record = self.store.games.get(appid)
+        if record is None or kind not in range(clarity.SPECKLES + 1):
+            return {"ok": False, "message": "Optimize this game first"}
+        old = record.get("artifact", 0)
+        if kind == old:
+            return {"ok": True, "message": "Saved."}
+        changed = clarity.SPECKLES in (old, kind) and self._speckle_env({**record, "artifact": clarity.SPECKLES})
+        await self._set(appid, artifact=kind, **({"fps": {}, "test": "", **_NO_COMPARISON} if changed else {}))  # other driver options, other FPS
+        await self._check_picture(appid, record)
+        if kind in clarity.IN_GAME and record.get("status") in ("optimized", "advice") and self.settings.ready():
+            if await self.enqueue(appid, "manual"):
+                return {"ok": True, "message": "Saved. AutoOpt now looks for settings against this. Tips, if any, are under Cleaner picture."}
+        if not kind:
+            return {"ok": True, "message": "Saved. Changes in the game's settings stay until you optimize it again."}
+        if kind in clarity.IN_GAME:
+            return {"ok": True, "message": "Saved. AutoOpt uses it the next time it optimizes this game."}
+        return {"ok": True, "message": "Saved. See Cleaner picture for what to do."}
+
     async def _check_picture(self, appid: str, record: dict) -> None:
-        """Tips against ghosting. Frame generators are set up in their own plugins, so look again after every session."""
+        """Tips against ghosting and artifacts. Frame generators are set up in their own plugins, so look again after every session."""
         if game := self.installed.get(appid):
             old = self._multiplier(record)
             scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
             stack = await asyncio.to_thread(self._stack, game, scan)
             record.setdefault("fitted", clarity.in_use(record))  # optimized by an older version
             record["upgradable"] = self._upgradable(game, scan, stack)
+            record["has_framegen"] = bool(scan.features & {"FSR frame generation", "XeSS frame generation"})  # these run on any graphics card
             record.update(stack=stack, own_framegen=await asyncio.to_thread(_own_framegen, scan))
             if self._multiplier(record) != old:  # frames counted in two different ways cannot be compared
                 record.update(fps={}, test="", **_NO_COMPARISON)
         multiplier = self._multiplier(record)
         screen = self.hardware.get("refresh_hz") or 60
-        await self._set(appid, picture=clarity.notes(record, multiplier, self._meter(record).real(multiplier), screen))
+        asked, done = self._speckle_env(record), record.get("driver_set") or {}
+        kept = set(asked) & set(done.get("asked", [])) - set(done.get("added", []))
+        tips = clarity.remedies(record, multiplier, "kept" if kept else "on" if asked else "")
+        await self._set(appid, picture=tips + clarity.notes(record, multiplier, self._meter(record).real(multiplier), screen))
 
     def _capped(self, record: dict) -> bool:
         return fps.judge(self._meter(record), *fps.goal(self.hardware)) == "capped"
@@ -932,7 +963,7 @@ class Engine:
 
     @classmethod
     def _driver_changed(cls, record: dict) -> bool:
-        return bool(record.get("driver")) or cls._high(record) or cls._upgraded(record)
+        return bool(record.get("driver")) or cls._high(record) or cls._upgraded(record) or record.get("artifact") == clarity.SPECKLES
 
     def _usable(self) -> set[str]:
         """Options the current driver knows. The others wait in the record, in case that driver comes back."""
@@ -940,7 +971,7 @@ class Engine:
 
     def _driver_env(self, appid: str) -> list[str]:
         usable, record = self._usable(), self.store.games[appid]
-        return [item["env"] for item in record.get("driver") or [] if item["env"] in usable] + self._upgrade_env(record)
+        return [item["env"] for item in record.get("driver") or [] if item["env"] in usable] + self._upgrade_env(record) + self._speckle_env(record)
 
     def driver_jobs(self) -> list[str]:
         """Games whose launch options in Steam do not match the choice yet."""
@@ -999,6 +1030,12 @@ class Engine:
             return []
         upgrade = drivers.UPGRADES[kind]
         return upgrade["env"] + (upgrade["label"] if record.get("upgrade_choice") == LABEL else [])
+
+    def _speckle_env(self, record: dict) -> list[str]:
+        game = self.installed.get(record["appid"])
+        if record.get("artifact") != clarity.SPECKLES or not self.settings.driver or not game or game.shortcut:
+            return []
+        return drivers.plain_display(self.hardware)
 
     def _mark_start(self, appid: str) -> None:
         """Only a session that started with the upgrade says something about it."""
@@ -1180,7 +1217,7 @@ class Engine:
                 self._log.warning("Restore %s: %s", appid, problem)
             self._waiting.pop(appid, None)
             self.store.games.setdefault(appid, {"appid": appid})["rolled_back"] = True  # only a manual run may undo this
-            self.store.games[appid].update(driver=[], clock=None, upgrade={}, upgrade_choice=AUTO, **_NO_COMPARISON)
+            self.store.games[appid].update(driver=[], clock=None, upgrade={}, upgrade_choice=AUTO, artifact=0, **_NO_COMPARISON)
             if problems:
                 message = f"Restored {len(restored)} files, {len(problems)} failed. {problems[0]}"
                 await self._set(appid, status="error", message=message, retry_at=0)

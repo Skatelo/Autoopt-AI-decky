@@ -37,6 +37,7 @@ import {
   restore,
   saveKeys,
   setFramegen,
+  setArtifact,
   setUpgrade,
   setToggle,
   testConnection,
@@ -85,6 +86,16 @@ const UPGRADE = [
   { data: 1, label: "On" },
   { data: 3, label: "On, show its version in the game" },
   { data: 2, label: "Off" },
+];
+
+// The numbers are those of clarity.py.
+const ARTIFACT = [
+  { data: 0, label: "Nothing" },
+  { data: 1, label: "Shimmer or flicker" },
+  { data: 2, label: "Bright outlines" },
+  { data: 3, label: "Edges warp or tear when things move" },
+  { data: 4, label: "Text and markers smear" },
+  { data: 5, label: "Coloured dots or blocks" },
 ];
 
 const FRAMEGEN = [
@@ -657,6 +668,18 @@ function Content() {
                   rgOptions={FRAMEGEN}
                   selectedOption={game.framegen ?? 0}
                   onChange={(option) => act(setFramegen(game.appid, option.data))}
+                />
+              </PanelSectionRow>
+            )}
+            {game.status !== "new" && (
+              <PanelSectionRow>
+                <DropdownItem
+                  layout="below"
+                  label="What Looks Wrong?"
+                  description="AutoOpt cannot see the picture. Tell it, and it works on that. Keep your choice as long as it helps."
+                  rgOptions={ARTIFACT}
+                  selectedOption={game.artifact ?? 0}
+                  onChange={(option) => act(setArtifact(game.appid, option.data))}
                 />
               </PanelSectionRow>
             )}

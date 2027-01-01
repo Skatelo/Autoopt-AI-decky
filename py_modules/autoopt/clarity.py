@@ -7,14 +7,20 @@ game's settings.
 What counts is how a tool works, not its name. Some add frames to whatever the game shows (MAKO, LSFG-VK). Others take
 the place of the game's frame generation (ANR, DLSS Enabler, mostly OptiScaler): that one has to stay on, and it is not
 a second generator.
+
+Artifacts have many causes that AutoOpt cannot tell apart, because it does not see the picture. So the player says what
+looks wrong (``SHIMMER`` and so on), and each answer leads to what the makers of the tools and drivers name for it.
 """
 from __future__ import annotations
 
-from .fps import MIN_SECONDS, Meter
+from .fps import CLEAN_FPS, MIN_SECONDS, Meter
 
 FLOW, LOW_FLOW = 0.8, 0.7  # the default of MAKO and of the LSFG-VK plugin for Decky, and clearly less
 SPARE = 85  # percent: a graphics card less busy than this has time for a better model
 MINIMUM = 40  # real FPS. The goal in fps.REAL_FPS is higher, this is where its tolerance ends
+UNEVEN = 0.5  # the slowest 1 % of real frames, compared with the average
+SHIMMER, OUTLINES, WARPING, TEXT, SPECKLES = range(1, 6)  # the player's answer, 0: nothing
+IN_GAME = (SHIMMER, OUTLINES, WARPING)  # where the game's own settings can help, so the AI is asked again
 
 
 def generators(stack: list[dict]) -> list[dict]:
@@ -31,6 +37,63 @@ def in_use(record: dict) -> list[str]:
     """What this game's settings have to fit to."""
     own = ["The game's frame generation"] if record.get("own_framegen") else []
     return [item["name"] for item in record.get("stack", []) if item.get("active") and not item.get("builtin")] + own
+
+
+def remedies(record: dict, multiplier: int, options: str) -> list[str]:
+    """What helps against the artifact the player sees, apart from the game's settings and what ``notes`` says anyway.
+    ``options``: what became of the driver option against SPECKLES: "on", "kept" (the player's own one won) or ""."""
+    seen, stack, found = record.get("artifact", 0), record.get("stack", []), []
+    active = {item["id"]: item for item in stack if item.get("active")}
+    opti, mako, tools = active.get("optiscaler"), active.get("mako"), adders(stack)
+    if seen == SHIMMER and opti and (not opti.get("uses") or "FSR" in opti["uses"]):
+        found.append(
+            "If OptiScaler runs FSR 4 here and the whole picture or cutscenes flicker, try Non-Linear sRGB Input in its menu (Insert key). Its "
+            "makers name that for several games, but in some it adds ghosting: then switch it off again. Avoid the Ultra Quality preset with FSR 4."
+        )
+    elif seen == SHIMMER and not opti and record.get("upgradable") == "fsr4" and (
+        record.get("upgrade_choice") in (1, 3) or (record.get("upgrade") or {}).get("mode") in ("new", "kept")
+    ):
+        found.append("FSR 4 is on for this game. If the flicker came with it, set FSR 4 to Off below.")
+    if seen == OUTLINES:
+        places = ["OptiScaler's menu (Insert key)"] * bool(opti) + ["MAKO, under Scaling"] * bool(mako)
+        places.append("the Performance tab of the Steam menu, if its Scaling Filter is not Linear")
+        found.append(f"Bright outlines come from sharpening twice. Besides the game, look for Sharpness in {', and in '.join(places)}: lower it there.")
+    if seen in (WARPING, TEXT) and opti and opti.get("fg_output") == "xefg":
+        found.append("OptiScaler makes frames with XeSS here. That does not work in exclusive fullscreen: choose Borderless in the game's display settings.")
+    if seen == TEXT and multiplier != 1:
+        if tools and record.get("has_framegen"):
+            found.append(
+                f"This game has its own frame generation, which can leave text and markers out of its guesses. {tools[0]['name']} only sees "
+                f"the finished picture. Try the game's own, and switch {tools[0]['name']} off for this game."
+            )
+        if any(item.get("hudfix") for item in tools):
+            found.append(
+                "HUDFix is on in OptiScaler, but may not find the text. Tick Show Detected UI in its menu (Insert key) and raise the HUDFix "
+                "Limit one step at a time until only text is marked. If the game crashes, go back a step."
+            )
+        elif mako and str(mako.get("model", "")).startswith("lsfg"):
+            found.append("MAKO's own model, MAKO FG, is made to keep menu text in place. Try it as the Frame Generation Model in MAKO.")
+        if multiplier > 2:
+            found.append("2x guesses only one frame between two real ones, so text stays cleaner than with more.")
+        found.append("Text is cleanest without frame generation. If it bothers you more than a lower FPS, switch frame generation off for this game.")
+    elif seen == TEXT:
+        found.append(
+            "AutoOpt found no frame generation in this game. If you use one, choose its number under Frame Generation below. If not, the "
+            "upscaler is the likely cause: try its Quality mode."
+        )
+    if seen == SPECKLES:
+        if options == "on":
+            found.append(
+                "AutoOpt switches the graphics driver's display compression off for this game, from its next start. MAKO does the same against "
+                "coloured speckles in OpenGL games. Whether it helps here is a try: if nothing changes, set What Looks Wrong back to Nothing."
+            )
+        elif options == "kept":
+            found.append("Your own launch options already set RADV_DEBUG, so AutoOpt left them alone. Add nodisplaydcc to it against coloured speckles.")
+        if mako:
+            found.append("If coloured dots stay, switch on Gamescope WSI (Restart) under Tweaks in MAKO. It can cost a little speed.")
+        elif not options:
+            found.append("AutoOpt knows no driver option against this on your device. Try another Proton version, and the game without its upscaler.")
+    return found
 
 
 def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
@@ -56,6 +119,16 @@ def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
     if multiplier < 2 or real.seconds < MIN_SECONDS:
         return found
     name, tool = tools[0]["name"] if tools else "the game's frame generation", tools[0] if tools else {}
+    warping = record.get("artifact") == WARPING
+    if real.low < UNEVEN * real.average and not real.held:
+        limit = max(30, min(int(0.9 * real.average), screen // multiplier) // 5 * 5)
+        where = f"set Real FPS Limit in MAKO to {limit}" if tool.get("id") == "mako" else (
+            f"set Frame Limit in the Performance tab of the Steam menu to {limit * multiplier}. It counts generated frames too"
+        )
+        found.append(
+            f"The real frames come unevenly: {real.average:.0f} FPS on average, but {real.low:.0f} in the slowest moments. Generated frames cannot "
+            f"hide that, and things jump or tear. For an even picture, {where}."
+        )
     if real.average < MINIMUM:
         text = f"Only about {real.average:.0f} FPS are real, the rest is generated. Below {MINIMUM} real FPS, ghosting is easy to see."
         if multiplier > 2:
@@ -66,7 +139,9 @@ def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
             text += " Until then, Motion Boost on Medium in MAKO makes turns look smoother, but moving things softer."
         found.append(text)
     elif tools:
-        better = []
+        better = [f"set {multiplier}x to 2x"] if warping and multiplier > 2 and real.average < 0.95 * CLEAN_FPS else []
+        if warping and tool.get("mako_fg_mode") == "balanced" and tool.get("model") == "mako-fg" and not tool.get("ultra"):
+            better.append("set MAKO FG Mode to Quality")
         if tool.get("ultra"):  # it sets the other two by itself
             better.append("switch Ultra Performance off")
         else:
@@ -75,7 +150,7 @@ def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
             if tool.get("light"):
                 better.append("choose a quality mode instead of the performance mode")
         if better:
-            found.append(f"For less ghosting, {' and '.join(better)} in {name}. It costs a little speed.")
+            found.append(f"For {'cleaner edges' if warping else 'less ghosting'}, {' and '.join(better)} in {name}. It costs a little speed.")
         elif tool["id"] == "mako" and real.load is not None and real.load <= SPARE:
             found += _better_mako(tool, real.load)
     return found

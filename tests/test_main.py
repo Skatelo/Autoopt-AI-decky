@@ -80,6 +80,11 @@ def test_the_choice_of_the_upscaler_reaches_the_engine(plugin):
     assert not asyncio.run(plugin.set_upgrade(5, 7))["ok"]
 
 
+def test_what_looks_wrong_reaches_the_engine(plugin):
+    plugin.engine.store.update("5", name="x", status="optimized")
+    assert asyncio.run(plugin.set_artifact(5, 4))["ok"] and plugin.engine.store.games["5"]["artifact"] == 4
+
+
 def test_driver_news_reach_the_ui_once(plugin):
     plugin.engine.store.drivers = {"change": "Mesa 1 → 2", "told": False}
     plugin.engine._drivers_checked.set()

@@ -67,6 +67,8 @@ UPGRADES = {
         "label": ["DXVK_NVAPI_SET_NGX_DEBUG_OPTIONS=DLSSIndicator=1024"],
     },
 }
+# Against coloured speckles: pictures go to the screen uncompressed. MAKO sets the same for OpenGL games.
+PLAIN_DISPLAY = "RADV_DEBUG=nodisplaydcc"
 UPGRADE_COST = 0.15  # share of the FPS. Published tests of FSR 4 on RDNA 2 and 3 handhelds: 3 to 15 %
 
 _NVIDIA = "NVIDIA driver"
@@ -141,6 +143,12 @@ def upgrades(hardware: dict, sys: Path = Path("/sys")) -> list[str]:
         if all(part.isdigit() for part in version) and tuple(map(int, version)) >= (10, 3):  # RDNA 2
             return ["fsr4"]
     return []
+
+
+def plain_display(hardware: dict, sys: Path = Path("/sys")) -> list[str]:
+    """Only AMD's open-source driver (RADV) reads this. Next to an NVIDIA card, games do not run on the AMD graphics."""
+    amd = any(card.resolve().name == "amdgpu" for card in (sys / "class/drm").glob("card*/device/driver"))
+    return [PLAIN_DISPLAY] if amd and _NVIDIA not in hardware.get("drivers", {}) else []
 
 
 def upgrade_for(features: set[str], anticheat: bool, stack: list[dict], possible: list[str]) -> str:

@@ -411,6 +411,7 @@ _GHOSTING = re.compile(
     r"motion ?blur|film ?grain|\bgrain(?! ?quant)|chromatic ?aberr|color ?fringe|depth ?of ?field|\bdof\b"
 )
 _BLUR = re.compile(r"motion ?blur")
+_PART = re.compile(r"sharp|dilate")  # belongs to an upscaler, but 0 does not switch the upscaler off
 _ULTRA = re.compile(r"\bultra ?perf")
 _VSYNC = re.compile(r"\bv ?sync|vertical ?sync")
 _FPS_CAP = re.compile(
@@ -548,7 +549,7 @@ def check(name: str, old: str, new: str, context: Context) -> None:
     elif context.own_framegen and _BLUR.search(label):
         if active:
             raise Reject("generated frames smear motion blur")
-    elif context.upscaler_is_input and _UPSCALER.search(label) and not active:
+    elif context.upscaler_is_input and _UPSCALER.search(label) and not _PART.search(label) and not active:
         raise Reject(f"{context.upscaler_is_input} needs the game's upscaler")
     if 0 < context.pixels < 3840 * 2160 and _ULTRA.search(words(new)):
         raise Reject("too few pixels for a clean picture below 4K")

@@ -800,6 +800,8 @@ def _optiscaler(files: list[Path]) -> tuple[str, dict]:
     names = [value for key in keys if (value := setup.get(key, "")).lower() not in ("", "auto", "none")]
     names = [_BACKENDS.get(re.sub(r"_(12|vk)$", "", name.lower()), name[:40]) for name in names]
     settings = {"uses": " + ".join(dict.fromkeys(names))}
+    if source(setup):
+        settings["fg_output"] = setup.get("framegen.fgoutput", "").lower()
     if source(setup) == "upscaler":
         settings["hudfix"] = setup.get("optifg.hudfix", "").lower() == "true"
     return source(setup), settings
