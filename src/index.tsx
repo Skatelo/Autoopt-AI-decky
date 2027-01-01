@@ -689,7 +689,7 @@ function Content() {
               <PanelSectionRow>
                 <ToggleField
                   label="Console Smoothness"
-                  description="Limits the FPS to what the game holds and your screen shows evenly, with a short queue against input lag."
+                  description="Works from the next start of the game. Limits the FPS to a rate your screen shows evenly, with a short queue against input lag."
                   checked={!!game.pace}
                   onChange={(value) => act(setPace(game.appid, value))}
                 />

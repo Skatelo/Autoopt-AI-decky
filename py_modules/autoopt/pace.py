@@ -9,11 +9,12 @@ DXVK_FRAME_RATE, which many guides name, is gone since Proton 11. The options he
 """
 from __future__ import annotations
 
-from .fps import Meter
+from .fps import MIN_SECONDS, Meter
 
 LOWEST = 30
 QUEUE = 2  # frames. The default is 3. VKD3D-Proton left 2 because it slowed games down that have no time to spare; with a limit they have
 LAYERS = {"lsfg", "mako"}  # they add their frames after the limiter. OptiScaler and games do it before, so a limit would count those too
+SPARE = 80  # percent: how busy the graphics card may become with a higher limit
 ON_TIME = 0.9  # share of the frames for an even picture
 
 
@@ -26,6 +27,22 @@ def pick(real: Meter, screen: int, multiplier: int = 1) -> int:
     """The highest rate that 9 of 10 frames reach already. 0: this screen has none. If all are too high, the graphics have to follow."""
     found = steps(screen, multiplier)
     return next((step for step in found if on_time(real, step) >= ON_TIME), found[-1] if found else 0)
+
+
+def start(before: Meter, screen: int, multiplier: int = 1, deck: bool = False) -> int:
+    """A limit to begin with, before any play test with these settings. 0: this screen has none."""
+    found = steps(screen, multiplier)
+    usual = next((step for step in found if step <= (45 if deck else 60)), found[-1] if found else 0)
+    return max(usual, pick(before, screen, multiplier)) if before.seconds >= MIN_SECONDS else usual
+
+
+def better(real: Meter, limit: int, screen: int, multiplier: int = 1) -> int:
+    """What the first play test makes of the limit from ``start``: lower if it stutters, higher if the graphics card has time left."""
+    if on_time(real, limit) < ON_TIME:
+        return pick(real, screen, multiplier)
+    if real.load is None:
+        return limit
+    return next(step for step in steps(screen, multiplier) if step <= limit or real.load * step <= SPARE * limit)
 
 
 def on_time(real: Meter, limit: int) -> float:

@@ -26,7 +26,6 @@ _FRAME_GEN = re.compile(r"frame_?gen|dlssg|fsr3?_?fg", re.I)
 _OFF = {"0", "false", "off", "no", "none", ""}
 # Other settings make the comparison of the old and the new graphics driver pointless.
 _NO_COMPARISON = {"old_driver": None, "driver_test": ""}
-_PACE_WAITS = "Console Smoothness picks the FPS limit after the next play test."
 _ONE_LIMIT = "Set Frame Limit in the Performance tab of the Steam menu to Off, so that two limits do not work against each other."
 AUTO, ON, OFF, LABEL = range(4)  # the player's choice for the upscaler upgrade
 _NEW_DRIVER = "The graphics driver changed. The next session warms it up, the one after that is measured again."
@@ -231,6 +230,9 @@ class Engine:
 
     async def watch_installs(self) -> None:
         await self._refresh()
+        for appid, record in list(self.store.games.items()):  # switched on in version 1.20, which waited, or what was in the way is gone
+            if appid in self.installed:
+                await self._start_pace(appid, record)
         ready = {appid for appid, game in self.installed.items() if game.installed}
         if self.store.known is None:
             self.store.known = ready | {NON_STEAM}
@@ -704,11 +706,12 @@ class Engine:
     async def _after_play(self, appid: str) -> None:
         """A play test is over: tell the result, and correct the settings if they missed the goal."""
         record = self.store.games.get(appid, {})
-        if not self._tuned(record) or record.get("status") not in ("optimized", "advice"):
+        tuned = self._tuned(record)
+        if not (tuned or record.get("pace")) or record.get("status") not in ("optimized", "advice"):
             return
         await self._check_picture(appid, record)
         multiplier = self._multiplier(record)
-        if not multiplier or await self._check_pace(appid, record, self._meter(record).real(multiplier), multiplier):
+        if not multiplier or await self._check_pace(appid, record, self._meter(record).real(multiplier), multiplier) or not tuned:
             return
         advice = record["status"] == "advice"
         if advice and record.get("unused"):
@@ -763,8 +766,9 @@ class Engine:
             return {"ok": False, "message": "Optimize this game first"}
         if multiplier != record.get("framegen", 0):  # frames counted in two different ways cannot be compared
             record.setdefault("fitted", clarity.in_use(record))
-            await self._set(appid, framegen=multiplier, fps={}, test="", **self._pace_again(record), **_NO_COMPARISON)
+            await self._set(appid, framegen=multiplier, fps={}, test="", pace_fps=0, **_NO_COMPARISON)
             await self._check_picture(appid, record)
+            await self._start_pace(appid, record)
         return {"ok": True, "message": "Saved. The next play test counts real frames this way."}
 
     async def set_artifact(self, appid: str, kind: int) -> dict:
@@ -798,7 +802,8 @@ class Engine:
             record["has_framegen"] = bool(scan.features & {"FSR frame generation", "XeSS frame generation"})  # these run on any graphics card
             record.update(stack=stack, own_framegen=await asyncio.to_thread(_own_framegen, scan))
             if self._multiplier(record) != old:  # frames counted in two different ways cannot be compared
-                record.update(fps={}, test="", **self._pace_again(record), **_NO_COMPARISON)
+                record.update(fps={}, test="", pace_fps=0, **_NO_COMPARISON)
+                await self._start_pace(appid, record)
         multiplier = self._multiplier(record)
         screen = self.hardware.get("refresh_hz") or 60
         asked, done = self._speckle_env(record), record.get("driver_set") or {}
@@ -1015,7 +1020,12 @@ class Engine:
         state = saved["next"]
         skipped = len(state["asked"]) - len(state["added"])
         self._log.info("Launch options of %s: %d driver options set, %d left to the player", appid, len(state["added"]), skipped)
-        await self._set(appid, driver_set=state)
+        env, text = set(self._pace_env(self.store.games[appid])), {}
+        if env & set(state["asked"]) and not env & set(state["added"]):
+            text = {"pace": False, "pace_fps": 0, "pace_text": "Off: your own launch options for this game are in the way. Clear them in Steam and switch this on again, or use Frame Limit in the Steam menu."}
+        elif env & set(state["added"]) - set(saved.get("added", [])):
+            text = {"pace_text": f"Set in Steam. {self.store.games[appid]['pace_text']}"}
+        await self._set(appid, driver_set=state, **text)
 
     # ------------------------------------------------------------ upscaler upgrade
 
@@ -1134,10 +1144,21 @@ class Engine:
 
     # ------------------------------------------------------------ console smoothness
 
-    @staticmethod
-    def _pace_again(record: dict) -> dict:
-        """Frames are counted in another way now, so the old limit may not fit the screen any more."""
-        return {"pace_fps": 0, "pace_text": _PACE_WAITS} if record.get("pace") else {}
+    async def _start_pace(self, appid: str, record: dict) -> None:
+        """Every game with the switch on has a limit right away. A play test only corrects it."""
+        if not record.get("pace") or record.get("pace_fps"):
+            return
+        if problem := self._no_pace(record):
+            if record.get("pace_text") != f"Paused: {problem}.":
+                await self._set(appid, pace_text=f"Paused: {problem}.")
+            return
+        screen, multiplier, real = self.hardware.get("refresh_hz") or 60, self._multiplier(record), self._meter(record)
+        if real.seconds >= fps.MIN_SECONDS:
+            await self._hold(appid, record, pace.pick(real.real(multiplier), screen, multiplier), multiplier)
+            return
+        before = fps.Meter((record.get("fps") or {}).get("before")).real(multiplier)
+        deck = self.hardware.get("model", "").startswith("deck")
+        await self._hold(appid, record, pace.start(before, screen, multiplier, deck), multiplier, guess=True)
 
     @staticmethod
     def _mako(record: dict) -> bool:
@@ -1175,25 +1196,26 @@ class Engine:
             new = {"fps": {}, "test": "", **_NO_COMPARISON} if record.get("pace_fps") else {}
             await self._set(appid, pace=False, pace_fps=0, pace_text="", **new)
             return {"ok": True, "message": "Saved. The limit is gone the next time you start the game."}
-        await self._set(appid, pace=True, pace_fps=0, pace_text=_PACE_WAITS)
-        multiplier = self._multiplier(record)
-        await self._check_pace(appid, record, self._meter(record).real(multiplier), multiplier)
+        await self._set(appid, pace=True, pace_fps=0)
+        await self._start_pace(appid, record)
         return {"ok": True, "message": record["pace_text"]}
 
-    async def _hold(self, appid: str, record: dict, limit: int, multiplier: int) -> None:
+    async def _hold(self, appid: str, record: dict, limit: int, multiplier: int, guess: bool = False) -> None:
         """A new limit, so everything is measured again with it."""
         screen = self.hardware.get("refresh_hz") or 60
         if self._mako(record):
             text = f"Set Real FPS Limit in MAKO to {limit}. AutoOpt fits the graphics to it. {_ONE_LIMIT}"
         elif not pace.limited(limit, screen, multiplier):
-            text = f"This game can hold {limit} real FPS, all your screen has room for. From its next start, fewer frames wait in the queue."
+            text = f"{limit} real FPS, all your screen has room for. From the game's next start, fewer frames wait in the queue."
         else:
             text = f"Limited to {limit} real FPS from the next start of the game: {screen} Hz can show that evenly. {_ONE_LIMIT}"
-        self._log.info("Console Smoothness of %s: %d FPS", appid, limit)
-        await self._set(appid, pace_fps=limit, pace_text=text, pace_started=False, fps={}, test="", **_NO_COMPARISON)
+        if guess:
+            text += " It works from the first minute. After a few minutes of play, AutoOpt checks whether another limit fits better."
+        self._log.info("Console Smoothness of %s: %d FPS%s", appid, limit, " to begin with" if guess else "")
+        await self._set(appid, pace_fps=limit, pace_text=text, pace_started=False, pace_guess=guess, fps={}, test="", **_NO_COMPARISON)
 
     async def _check_pace(self, appid: str, record: dict, real: fps.Meter, multiplier: int) -> bool:
-        """Pick the limit after a play test, or see what it did. True: measure again first."""
+        """After a play test: see what the limit did, and correct it. True: measure again first."""
         if not record.get("pace") or real.seconds < fps.MIN_SECONDS:
             return False
         if problem := self._no_pace(record):
@@ -1204,14 +1226,9 @@ class Engine:
             return False
         screen, limit = self.hardware.get("refresh_hz") or 60, record.get("pace_fps")
         if not limit:
-            await self._hold(appid, record, pace.pick(real, screen, multiplier), multiplier)
+            await self._start_pace(appid, record)
             return True
-        state, env = record.get("driver_set") or {}, set(self._pace_env(record))
-        if env & set(state.get("asked", [])) and not env & set(state.get("added", [])):
-            text = "Off: your own launch options for this game are in the way. Clear them in Steam and switch this on again, or use Frame Limit in the Steam menu."
-            await self._set(appid, pace=False, pace_fps=0, pace_text=text)
-            return False
-        if env and not record.get("pace_started"):  # Steam did not have it yet in this session
+        if self._pace_env(record) and not record.get("pace_started"):  # Steam did not have it yet in this session
             await self._set(appid, fps={}, test="")
             return True
         if pace.limited(limit, screen, multiplier) and real.average > 1.1 * limit:
@@ -1223,8 +1240,14 @@ class Engine:
             await self._set(appid, toast=f"{record.get('name', appid)}: Console Smoothness does not work here and is off again",
                             pace=False, pace_fps=0, pace_text=text, fps={}, test="", **_NO_COMPARISON)
             return True
+        if record.get("pace_guess"):
+            record["pace_guess"] = False
+            if (best := pace.better(real, limit, screen, multiplier)) != limit:
+                await self._hold(appid, record, best, multiplier)
+                return True
         share, lower = pace.on_time(real, limit), [step for step in pace.steps(screen, multiplier) if step < limit]
-        if real.average < 0.9 * limit and record.get("tunes", 0) >= MAX_TUNES and lower:
+        can_tune = self._tuned(record) and record["status"] == "optimized" and self.settings.ready() and self._wanted(appid, "tune")
+        if real.average < 0.9 * limit and lower and (record.get("tunes", 0) >= MAX_TUNES or not can_tune):
             await self._hold(appid, record, lower[0], multiplier)
             return True
         text = f"{share:.0%} of the frames came in time for {limit} real FPS."

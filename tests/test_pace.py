@@ -9,7 +9,7 @@ from test_clarity import LSFG, MAKO
 from test_engine import play, rig  # noqa: F401
 from test_upgrade import steam
 
-from autoopt import drivers, pace, patcher, prompt
+from autoopt import drivers, fps, pace, patcher, prompt
 
 
 # ---------------------------------------------------------------- the limit
@@ -52,6 +52,7 @@ def test_what_the_ai_is_told():
 @pytest.fixture
 def game(rig, play):  # noqa: F811
     asyncio.run(play.session(25))
+    rig.engine.hardware["model"] = "deck_oled"
     rig.engine.hardware["refresh_hz"] = 90
     play.rig, play.even = rig, True
     return play
@@ -65,17 +66,22 @@ def switch(game, on=True):
     return asyncio.run(game.rig.engine.set_pace(APPID, on))
 
 
-def session(game, fps, options):
-    asyncio.run(game.session(1000 / fps))
+def on(game, options=""):
+    """The switch, and what the frontend does right after it. No play test."""
+    assert switch(game)["ok"]
+    return steam(game.rig, options)
+
+
+def session(game, rate, options):
+    asyncio.run(game.session(1000 / rate))
     return steam(game.rig, options)
 
 
 def test_from_the_switch_to_a_held_limit_and_back(game):
     options = steam(game.rig, "gamemoderun %command%")
-    assert switch(game)["ok"] and record(game)["pace_fps"] == 0 and "next play test" in record(game)["pace_text"]
-    asked = len(game.rig.asked)
-    options = session(game, 62, options)
-    assert record(game)["pace_fps"] == 45 and "VKD3D_FRAME_RATE=45 gamemoderun %command%" in options
+    assert "Limited to 45" in switch(game)["message"]
+    options, asked = steam(game.rig, options), len(game.rig.asked)
+    assert record(game)["pace_text"].startswith("Set in Steam. Limited to 45") and "VKD3D_FRAME_RATE=45 gamemoderun %command%" in options
     assert len(game.rig.asked) == asked and "after" not in record(game)["fps"]  # measured with the limit before the AI does anything
     assert game.rig.engine._goal(record(game), 1) == (45, 45)
     options = session(game, 45, options)
@@ -86,14 +92,15 @@ def test_from_the_switch_to_a_held_limit_and_back(game):
 
 
 def test_a_known_play_test_is_used_at_once(game):
+    game.rig.engine.hardware["refresh_hz"] = 60
     session(game, 62, "")
-    assert "45 real FPS" in switch(game)["message"] and record(game)["pace_fps"] == 45
+    assert "60 real FPS" in switch(game)["message"] and record(game)["pace_fps"] == 60 and not record(game)["pace_guess"]
 
 
 def test_too_slow_for_the_limit_lets_the_ai_lower_the_graphics_and_then_goes_down(game):
-    switch(game)
+    options = on(game)
+    record(game)["pace_guess"] = False
     game.even = False
-    options = session(game, 64, "")
     asked = len(game.rig.asked)
     options = session(game, 36, options)
     asyncio.run(game.rig.drain())
@@ -108,40 +115,34 @@ def test_too_slow_for_the_limit_lets_the_ai_lower_the_graphics_and_then_goes_dow
 
 def test_a_session_before_steam_had_it_does_not_count(game):
     switch(game)
-    asyncio.run(game.session(1000 / 62))
     asyncio.run(game.session(1000 / 62))  # the frontend was not there
     assert record(game)["pace_fps"] == 45 and record(game)["pace"] and "after" not in record(game)["fps"]
 
 
 def test_a_limit_that_does_nothing_goes_again(game):
-    switch(game)
-    options = session(game, 62, "")
+    options = on(game)
     assert session(game, 62, options) == "" and not record(game)["pace"] and "did not take hold" in record(game)["pace_text"]
 
 
 @pytest.mark.parametrize("own", ["sleep 1; %command%", 'DXVK_CONFIG="a=1" VKD3D_SWAPCHAIN_LATENCY_FRAMES=3 VKD3D_FRAME_RATE=50 %command%'])
 def test_the_players_own_options_win_and_nothing_repeats(game, own):
-    switch(game)
-    assert session(game, 62, own) == own and record(game)["pace_fps"] == 45
-    assert session(game, 62, own) == own and not record(game)["pace"] and "your own launch options" in record(game)["pace_text"]
-    assert record(game)["fps"]["after"]  # the measurement stays
+    assert on(game, own) == own and not record(game)["pace"] and "your own launch options" in record(game)["pace_text"]
+    assert steam(game.rig, own) == own and session(game, 62, own) == own and not record(game)["pace"]
 
 
 def test_it_lives_next_to_another_driver_option(game, monkeypatch):
     monkeypatch.setattr(drivers, "plain_display", lambda hardware: [drivers.PLAIN_DISPLAY])
-    switch(game)
-    options = session(game, 62, "%command%")
+    options = on(game, "%command%")
     asyncio.run(game.rig.engine.set_artifact(APPID, 5))
     options = steam(game.rig, options)
-    assert drivers.PLAIN_DISPLAY in options and options.count("DXVK_CONFIG") == 1
+    assert drivers.PLAIN_DISPLAY in options and options.count("DXVK_CONFIG") == 1 and record(game)["pace_text"].count("Set in Steam.") == 1
     asyncio.run(game.rig.engine.set_artifact(APPID, 0))
     options = steam(game.rig, options)
     assert "DXVK_CONFIG" in options and drivers.PLAIN_DISPLAY not in options
 
 
 def test_restore_takes_it_back(game):
-    switch(game)
-    options = session(game, 62, "%command%")
+    options = on(game, "%command%")
     assert game.rig.engine._driver_changed({"appid": APPID, "pace": True}) and not game.rig.engine._driver_changed({"appid": APPID})
     assert asyncio.run(game.rig.engine.restore(APPID))["ok"] and steam(game.rig, options) == "%command%" and not record(game)["pace"]
 
@@ -164,14 +165,85 @@ def test_where_it_cannot_work(game):
 def test_mako_limits_real_frames_itself(game):
     record(game)["stack"], record(game)["framegen"] = [MAKO], 2
     assert switch(game)["ok"]
-    asyncio.run(game.rig.engine._check_pace(APPID, record(game), meter((50, 200)), 2))
     assert "Real FPS Limit in MAKO to 45" in record(game)["pace_text"] and game.rig.engine._pace_env(record(game)) == []
     asyncio.run(game.rig.engine._check_pace(APPID, record(game), meter((60, 200)), 2))
     assert "did not take hold" in record(game)["pace_text"] and record(game)["pace"]
 
 
 def test_another_number_of_frames_picks_again(game):
-    switch(game)
-    session(game, 62, "")
-    asyncio.run(game.rig.engine.set_framegen(APPID, 2))
-    assert record(game)["pace"] and record(game)["pace_fps"] == 0
+    on(game)
+    asyncio.run(game.rig.engine.set_framegen(APPID, 2))  # not known which tool does it: not possible
+    assert record(game)["pace"] and record(game)["pace_fps"] == 0 and "Paused" in record(game)["pace_text"] and not steam(game.rig, "")
+    asyncio.run(game.rig.engine.set_framegen(APPID, 1))
+    assert record(game)["pace_fps"] == 45
+
+
+# ---------------------------------------------------------------- without a play test
+
+
+def load(busy, *frames):
+    found = meter(*frames)
+    found.busy = [busy, 1]
+    return found
+
+
+def test_the_limit_to_begin_with():
+    nothing = meter()
+    assert [pace.start(nothing, screen, 1, True) for screen in (90, 60, 40)] == [45, 30, 40]
+    assert [pace.start(nothing, screen) for screen in (60, 120, 144, 165)] == [60, 60, 48, 55]
+    assert pace.start(nothing, 90, 2, True) == 45 and pace.start(nothing, 40, 2) == 0
+    assert pace.start(meter((62, 200)), 60, 1, True) == 60  # it was that fast even before it was optimized
+    assert pace.start(meter((25, 200)), 90, 1, True) == 45 and pace.start(meter((62, 60)), 60, 1, True) == 30  # too short to count
+
+
+def test_the_first_play_test_corrects_it():
+    assert pace.better(load(95, (45, 100)), 45, 90) == 45 and pace.better(meter((45, 100)), 45, 90) == 45
+    assert pace.better(load(40, (45, 100)), 45, 90) == 90 and pace.better(load(41, (45, 100)), 45, 90) == 45
+    assert pace.better(load(50, (30, 100)), 30, 120) == 40  # as high as fits, not one step at a time
+    assert pace.better(load(99, (36, 100)), 45, 90) == 30
+
+
+def test_it_goes_down_after_one_play_test_and_stays(game):
+    options = session(game, 36, on(game))
+    assert record(game)["pace_fps"] == 30 and "VKD3D_FRAME_RATE=30" in options
+    session(game, 30, options)
+    assert record(game)["pace_fps"] == 30 and "100% of the frames" in record(game)["pace_text"]
+
+
+def test_a_game_whose_files_were_not_changed_gets_it_too(game):
+    record(game).update(tuned=False, changes=[], status="advice", fps={})
+    options = on(game)
+    assert "VKD3D_FRAME_RATE=45" in options
+    options = session(game, 45, options)
+    assert "100% of the frames" in record(game)["pace_text"] and not record(game)["pace_guess"]
+    assert not record(game).get("test")  # AutoOpt changed nothing, so there is nothing of its own to judge
+    asyncio.run(game.rig.engine.watch_installs())
+    assert record(game)["fps"] and "100% of the frames" in record(game)["pace_text"]  # a look at the library starts nothing anew
+    record(game)["fps"] = {}
+    session(game, 36, options)
+    assert record(game)["pace_fps"] == 30  # nothing the AI could lower
+
+
+def test_it_works_where_fps_cannot_be_measured(game):
+    game.problem = fps.Unavailable("no")
+    options = session(game, 45, on(game))
+    assert "VKD3D_FRAME_RATE=45" in options and record(game)["pace_fps"] == 45
+
+
+def test_a_switch_left_on_by_1_20_0_starts_working_by_itself(game):
+    record(game).update(pace=True, pace_fps=0, pace_text="Console Smoothness picks the FPS limit after the next play test.", fps={})
+    asyncio.run(game.rig.engine.watch_installs())
+    assert "VKD3D_FRAME_RATE=45" in steam(game.rig) and "next play test" not in record(game)["pace_text"]
+
+
+def test_it_comes_back_when_the_driver_switch_does(game):
+    record(game).update(pace=True, pace_fps=0, pace_text="")
+    game.rig.engine.settings.driver = False
+    asyncio.run(game.rig.engine.watch_installs())
+    assert "Paused: Switch on Tune Graphics Driver" in record(game)["pace_text"]
+    told = len(game.rig.events)
+    asyncio.run(game.rig.engine.watch_installs())
+    assert len(game.rig.events) == told  # says it once
+    game.rig.engine.settings.driver = True
+    asyncio.run(game.rig.engine.watch_installs())
+    assert record(game)["pace_fps"] == 45
