@@ -1,0 +1,46 @@
+"""Console Smoothness: every frame takes equally long, at a rate the game really holds.
+
+Consoles feel smooth because a game is limited to a rate that fits the screen, and its graphics are set so that it holds
+that rate. Tools like framepacer bring the limit to Windows by hooking into the game. Under Proton that is not needed: the
+translation of DirectX to Vulkan (DXVK, VKD3D-Proton) has a limiter of its own, set by launch options.
+
+A limit alone can add input lag, because finished frames wait in a queue. So the queue gets shorter too.
+DXVK_FRAME_RATE, which many guides name, is gone since Proton 11. The options here work in Proton 9 to 11.
+"""
+from __future__ import annotations
+
+from .fps import Meter
+
+LOWEST = 30
+QUEUE = 2  # frames. The default is 3. VKD3D-Proton left 2 because it slowed games down that have no time to spare; with a limit they have
+LAYERS = {"lsfg", "mako"}  # they add their frames after the limiter. OptiScaler and games do it before, so a limit would count those too
+ON_TIME = 0.9  # share of the frames for an even picture
+
+
+def steps(screen: int, multiplier: int = 1) -> list[int]:
+    """Real FPS that the screen can show evenly, best first: each frame stays for the same number of refreshes."""
+    return [screen // part for part in range(multiplier, screen // LOWEST + 1, multiplier) if screen % part == 0]
+
+
+def pick(real: Meter, screen: int, multiplier: int = 1) -> int:
+    """The highest rate that 9 of 10 frames reach already. 0: this screen has none. If all are too high, the graphics have to follow."""
+    found = steps(screen, multiplier)
+    return next((step for step in found if on_time(real, step) >= ON_TIME), found[-1] if found else 0)
+
+
+def on_time(real: Meter, limit: int) -> float:
+    """Share of the frames that were not late. 5 % are allowed, because the bins of the meter are 2 % wide."""
+    slowest = Meter()
+    slowest.add(1050 / limit)
+    return sum(count for key, count in real.bins.items() if key <= slowest.middle) / real.frames if real.frames else 0.0
+
+
+def limited(limit: int, screen: int, multiplier: int = 1) -> bool:
+    """Without generated frames, the screen's own rate needs no limit: the screen is one. Real frames in between always need it."""
+    return multiplier > 1 or limit < screen
+
+
+def options(limit: int, screen: int, multiplier: int = 1) -> list[str]:
+    dxvk = {"maxFrameLatency": QUEUE, **({"maxFrameRate": limit} if limited(limit, screen, multiplier) else {})}
+    text = ";".join(f"{api}.{key}={value}" for key, value in dxvk.items() for api in ("dxgi", "d3d9"))
+    return [f'DXVK_CONFIG="{text}"', f"VKD3D_SWAPCHAIN_LATENCY_FRAMES={QUEUE}"] + ([f"VKD3D_FRAME_RATE={limit}"] if limited(limit, screen, multiplier) else [])

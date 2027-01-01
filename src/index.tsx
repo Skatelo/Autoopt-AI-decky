@@ -38,6 +38,7 @@ import {
   saveKeys,
   setFramegen,
   setArtifact,
+  setPace,
   setUpgrade,
   setToggle,
   testConnection,
@@ -196,6 +197,7 @@ function GameCard({ game, usable, measuring, problem }: { game: GameRecord; usab
           </div>
         ))}
         {game.clock && <div style={small}>{game.clock.text}</div>}
+        {game.pace_text && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.pace_text}</div>}
         {game.upgrade?.text && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.upgrade.text}</div>}
         {game.driver_test && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.driver_test}</div>}
         <Fps fps={game.fps} measuring={measuring} problem={problem} />
@@ -680,6 +682,16 @@ function Content() {
                   rgOptions={ARTIFACT}
                   selectedOption={game.artifact ?? 0}
                   onChange={(option) => act(setArtifact(game.appid, option.data))}
+                />
+              </PanelSectionRow>
+            )}
+            {game.status !== "new" && (settings.driver || game.pace) && (
+              <PanelSectionRow>
+                <ToggleField
+                  label="Console Smoothness"
+                  description="Limits the FPS to what the game holds and your screen shows evenly, with a short queue against input lag."
+                  checked={!!game.pace}
+                  onChange={(value) => act(setPace(game.appid, value))}
                 />
               </PanelSectionRow>
             )}

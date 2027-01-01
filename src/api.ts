@@ -59,6 +59,9 @@ export interface GameRecord {
   picture?: string[];
   /** What the player says looks wrong. 0: nothing. */
   artifact?: number;
+  /** Console Smoothness: chosen by the player, and what it does. */
+  pace?: boolean;
+  pace_text?: string;
   /** Frames shown per real frame, chosen by the player. 0: AutoOpt finds out. */
   framegen?: number;
   sources?: string[];
@@ -163,5 +166,6 @@ export const menuStart = callable<[appid: string], Result>("menu_start");
 export const menuStop = callable<[], void>("menu_stop");
 export const setFramegen = callable<[appid: string, multiplier: number], Result>("set_framegen");
 export const setArtifact = callable<[appid: string, kind: number], Result>("set_artifact");
+export const setPace = callable<[appid: string, on: boolean], Result>("set_pace");
 export const setUpgrade = callable<[appid: string, choice: number], Result>("set_upgrade");
 export const restore = callable<[appid: string], Result>("restore");

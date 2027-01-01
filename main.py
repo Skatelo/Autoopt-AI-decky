@@ -143,6 +143,9 @@ class Plugin:
     async def set_artifact(self, appid: str, kind: int) -> dict:
         return await self.engine.set_artifact(str(appid), int(kind))
 
+    async def set_pace(self, appid: str, on: bool) -> dict:
+        return await self.engine.set_pace(str(appid), bool(on))
+
     async def set_upgrade(self, appid: str, choice: int) -> dict:
         return await self.engine.set_upgrade(str(appid), int(choice))
 

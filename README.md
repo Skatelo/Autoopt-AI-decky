@@ -176,6 +176,30 @@ Limits: some artifacts stay. A frame generator has to guess what was hidden behi
 
 Sources: [OptiScaler's wiki](https://github.com/optiscaler/OptiScaler/wiki), [MAKO's settings guide](https://github.com/eugeniosegala/MAKO/blob/main/plugin/docs/CONFIGURATION.md), [Mesa's environment variables](https://docs.mesa3d.org/envvars.html).
 
+## Console Smoothness
+
+On a console, a game feels smooth because every frame stays on the screen equally long, not because there are many. The switch **Console Smoothness** below a game does three things for that:
+
+1. **A limit the game really holds.** After a play test, AutoOpt picks the highest rate that your screen can show evenly and that 9 of 10 frames already reach. On a 90 Hz screen that is 90, 45 or 30 FPS, on 60 Hz it is 60 or 30, on 120 Hz also 40.
+2. **Graphics that fit the limit.** The AI gets the limit as its goal, with about 10% of the time to spare for heavy scenes. If the game still misses it after three corrections, the next lower rate is used.
+3. **A short queue.** At most 2 finished frames wait instead of the usual 3, so that the limit costs as little input lag as possible.
+
+After each play test, the game shows how many frames came in time.
+
+| Graphics interface | Launch options |
+|---|---|
+| Direct3D 9 to 11 (DXVK) | `DXVK_CONFIG="dxgi.maxFrameLatency=2;d3d9.maxFrameLatency=2;dxgi.maxFrameRate=45;d3d9.maxFrameRate=45"` |
+| Direct3D 12 (VKD3D-Proton) | `VKD3D_SWAPCHAIN_LATENCY_FRAMES=2 VKD3D_FRAME_RATE=45` |
+
+- **Why not Frame Limit in the Steam menu?** It is the more even one, and DXVK's makers recommend it over their own. But it adds input lag: [one player filmed](https://github.com/ValveSoftware/gamescope/issues/474) about 156 ms with it and 80 ms with the game's own limit, at 30 FPS. That was in 2022, and it has become better since. If the picture is still uneven with Console Smoothness, switch it off and use Steam's. Never use both.
+- **With frame generation** it works with LSFG-VK, where real frames are limited, and with MAKO, where AutoOpt names the number for MAKO's own Real FPS Limit. OptiScaler and the game's own frame generation are left alone, because a limit would count their frames too.
+- **If it does nothing** (games with Vulkan or OpenGL, or your own launch options), AutoOpt notices in the play test, switches it off and says so.
+- `DXVK_FRAME_RATE`, which many guides name, was removed in DXVK 3.0.
+
+Limits: a limiter cannot remove stutter from loading or from building shaders. It needs **Tune Graphics Driver** and is not available for non-Steam games. The input lag was not measured, and nothing was tested on a physical device yet.
+
+The idea comes from [framepacer](https://store.steampowered.com/app/4874400/framepacer/), a paid limiter for Windows. AutoOpt uses none of its code. Sources: [DXVK's settings](https://github.com/doitsujin/dxvk/blob/master/dxvk.conf), [vkd3d-proton's options](https://github.com/HansKristian-Work/vkd3d-proton#environment-variables).
+
 ## Hidden cores
 
 The **Hidden Cores** section checks whether anything on this PC is switched off and could be turned on: disabled CPU threads, multithreading, disabled graphics cores, and a graphics card running with fewer PCIe lanes than its slot offers.
@@ -268,7 +292,7 @@ These are enforced in code, whatever the AI answers:
 - If several games share one Windows folder, its registry is left alone and only folders named after the game are searched.
 - New settings are added only to Unreal's per-user `Engine.ini`, and only from a short list of numeric console variables.
 - When an upscaler or frame generator is in use for the game: motion blur, film grain, chromatic aberration, depth of field and V-Sync are turned off, and in-game frame generation is turned off if an external one is present. If a tool takes the place of the game's own upscaler or frame generation, that stays on.
-- No FPS cap below your display's refresh rate.
+- No FPS cap below your display's refresh rate in the game's settings. Only **Console Smoothness** sets one, in the launch options, if you switch it on.
 - In a game's menu: starts only when you press the button, and never in a game with known anti-cheat files. It never activates items named like a store, purchase, new game, delete, reset, quit, account or online play. It confirms or changes an item only after a picture showed that this item is highlighted. These checks rely on the AI reading the picture correctly, so stay nearby.
 
 **Restore Original Backup** puts the first originals back and stops automatic runs for that game until you press **Optimize Now**.
@@ -310,6 +334,7 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `py_modules/autoopt/shortcuts.py` | Non-Steam games: Heroic, Lutris and plain `.exe` |
 | `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
 | `py_modules/autoopt/drivers.py` | Driver options and the graphics clock test |
+| `py_modules/autoopt/pace.py` | Console Smoothness: the limit and its launch options |
 | `src/drivers.ts` | Writes the driver options into Steam's launch options |
 | `py_modules/autoopt/screen.py` | Pictures of the game and input, through gamescope and X11 |
 | `py_modules/autoopt/menu.py` | The AI in a game's menu, and its rules |

@@ -220,6 +220,15 @@ def complaint(kind: int, context: Context) -> str:
     return f"THE PLAYER SEES {_COMPLAINTS[kind]}{_DILATE if opti and kind != clarity.OUTLINES else ''}"
 
 
+def paced(limit: int, context: Context) -> str:
+    sync = "" if context.layered else " and V-Sync on"
+    return (
+        f"CONSOLE SMOOTHNESS: the player wants a game that feels like on a console. AutoOpt limits it to {limit} real FPS from outside, so more "
+        f"are useless. What counts is that the heaviest scenes hold {limit}, not the average: leave about 10% of the time spare, and lower first "
+        f"what causes sudden dips. Spend the rest on better graphics. Switch the game's own FPS limit off{sync}."
+    )
+
+
 def play_test(meter: Meter, verdict: str, record: dict, multiplier: int = 1, real: int = REAL_FPS) -> str:
     """The best evidence there is: how the game really ran here."""
     text = f"PLAY TEST of this game on this machine, with its settings as they are now: {meter}. "
