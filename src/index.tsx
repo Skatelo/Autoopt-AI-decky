@@ -749,7 +749,7 @@ function Content() {
               <PanelSectionRow>
                 <ToggleField
                   label="Console Smoothness"
-                  description="Works from the next start of the game. Limits the FPS to a rate your screen shows evenly, with a short queue against input lag."
+                  description="Works from the next start of the game. Limits the FPS to a rate your screen shows evenly, with V-Sync and a short queue against input lag. In Direct3D 12 games, also switch V-Sync on in the game's menu."
                   checked={!!game.pace}
                   onChange={(value) => act(setPace(game.appid, value))}
                 />

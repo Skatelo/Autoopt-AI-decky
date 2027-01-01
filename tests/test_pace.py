@@ -1,5 +1,6 @@
 """Console Smoothness: a limit the game holds and the screen shows evenly, with a short queue."""
 import asyncio
+import os
 import shlex
 
 import pytest
@@ -9,7 +10,7 @@ from test_clarity import LSFG, MAKO
 from test_engine import play, rig  # noqa: F401
 from test_upgrade import steam
 
-from autoopt import drivers, fps, pace, patcher, prompt
+from autoopt import detector, drivers, fps, pace, patcher, prompt, search
 
 
 # ---------------------------------------------------------------- the limit
@@ -33,12 +34,57 @@ def test_the_limit_is_what_nearly_every_frame_reaches():
 def test_the_options_survive_the_shell_and_come_out_again():
     env = pace.options(45, 90)
     assert shlex.split(" ".join(env)) == [
-        "DXVK_CONFIG=dxgi.maxFrameLatency=2;d3d9.maxFrameLatency=2;dxgi.maxFrameRate=45;d3d9.maxFrameRate=45",
+        "DXVK_CONFIG=dxgi.syncInterval=1;d3d9.presentInterval=1;dxgi.maxFrameLatency=2;d3d9.maxFrameLatency=2;dxgi.maxFrameRate=45;d3d9.maxFrameRate=45",
         "VKD3D_SWAPCHAIN_LATENCY_FRAMES=2", "VKD3D_FRAME_RATE=45"]
     text, added = drivers.add("gamemoderun %command% -dx11", env)
     assert added == env and drivers.remove(text, added, False) == "gamemoderun %command% -dx11"
-    assert pace.options(90, 90) == ['DXVK_CONFIG="dxgi.maxFrameLatency=2;d3d9.maxFrameLatency=2"', "VKD3D_SWAPCHAIN_LATENCY_FRAMES=2"]  # the screen is the limit
+    assert pace.options(90, 90) == ['DXVK_CONFIG="dxgi.syncInterval=1;d3d9.presentInterval=1;dxgi.maxFrameLatency=2;d3d9.maxFrameLatency=2"', "VKD3D_SWAPCHAIN_LATENCY_FRAMES=2"]  # the screen is the limit
     assert "VKD3D_FRAME_RATE=45" in pace.options(45, 90, 2)  # generated frames fill the screen, the real ones still need it
+
+
+def test_the_shortest_queue_only_where_it_was_measured_to_work():
+    dxvk, queue, _ = pace.options(45, 90, 1, True)
+    assert "dxgi.maxFrameLatency=1;d3d9.maxFrameLatency=1" in dxvk and "dxgi.syncInterval=1" in dxvk
+    assert queue == "VKD3D_SWAPCHAIN_LATENCY_FRAMES=2"  # Direct3D 12 falls to 30 FPS with 1
+    assert "maxFrameLatency=2" in pace.options(90, 90, 1, True)[0]  # at the full rate there is no time to take turns
+    generated = pace.options(45, 90, 2, True)[0]
+    assert "maxFrameLatency=2" in generated and "Interval" not in generated  # frame generators ask for V-Sync off
+
+
+def test_the_web_is_searched_for_smoothness_too(game, monkeypatch):
+    asked = []
+
+    async def research(*args, smooth=False):
+        asked.append(smooth)
+        return [], []
+
+    monkeypatch.setattr(search, "research", research)
+    found = game.rig.engine.installed[APPID]
+    asyncio.run(game.rig.engine._research(found, False))
+    on(game)
+    asyncio.run(game.rig.engine._research(found, False))
+    assert asked == [False, True]
+    assert "frame pacing" in search.queries("X", smooth=True)[0] and search.queries("X", smooth=True)[1:] == search.queries("X")
+
+
+def test_whether_frames_can_be_tied_to_the_screen(game, tmp_path, monkeypatch):
+    engine = game.rig.engine
+    layer, found = tmp_path / "layer.so", engine.installed[APPID]
+    dxgi = detector.windows_folder(found, engine.steam) / "drive_c/windows/system32/dxgi.dll"
+    dxgi.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(path, text, time):
+        path.write_bytes(text)
+        os.utime(path, (time, time))
+        return detector.timed(found, engine.steam, layer)
+
+    assert not write(dxgi, b"..enablePresentTiming..", 1)  # no gamescope
+    assert not write(layer, b"past_present_timing", 1)  # SteamOS 3.9
+    assert write(layer, b"..VK_EXT_present_timing..", 2)  # SteamOS 3.10
+    monkeypatch.setattr(detector.timed, "__defaults__", (layer,))
+    assert "dxgi.maxFrameLatency=1" in on(game)
+    assert not write(dxgi, b"older Proton", 2)  # noticed without a restart
+    assert "dxgi.maxFrameLatency=2" in steam(game.rig, "")
 
 
 def test_what_the_ai_is_told():

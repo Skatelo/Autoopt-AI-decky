@@ -97,6 +97,7 @@ class Game:
     options: str = ""  # its launch options
 
 
+GAMESCOPE_LAYER = Path("/usr/lib/libVkLayer_FROG_gamescope_wsi_x86_64.so")
 _TOOL_NAMES = re.compile(
     r"^(Proton\b|Steam Linux Runtime|Steamworks Common|SteamVR\b|Steam Controller|Lossless Scaling$)", re.I
 )
@@ -550,6 +551,29 @@ def windows_folder(game: Game, root: Path) -> Path | None:
     """The game's Proton or Wine folder. Proton keeps it in the game's library or the main one."""
     own = [library / "steamapps/compatdata" / game.appid / "pfx" for library in (game.library, root)]
     return next((path for path in ([game.prefix] if game.prefix else own) if (path / "drive_c/users").is_dir()), None)
+
+
+_seen: dict[Path, tuple[int, bool]] = {}
+
+
+def _mentions(path: Path, text: bytes) -> bool:
+    """Is this text in the file? Read again only after the file changed."""
+    try:
+        changed = path.stat().st_mtime_ns
+        if _seen.get(path, (None,))[0] != changed:
+            _seen[path] = changed, text in path.read_bytes()
+        return _seen[path][1]
+    except OSError:
+        return False
+
+
+def timed(game: Game, root: Path, layer: Path = GAMESCOPE_LAYER) -> bool:
+    """Can DXVK name the screen refresh for each frame? That takes SteamOS 3.10 (gamescope 3.17) and a Proton with DXVK 3.2 or later.
+
+    Proton puts its DXVK into the game's Windows folder at each start, so this is the one the game used last.
+    """
+    prefix = windows_folder(game, root)
+    return bool(prefix) and _mentions(layer, b"VK_EXT_present_timing") and _mentions(prefix / "drive_c/windows/system32/dxgi.dll", b"enablePresentTiming")
 
 
 def in_use(game: Game, root: Path) -> bool:

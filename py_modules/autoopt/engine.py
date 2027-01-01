@@ -29,6 +29,8 @@ _OFF = {"0", "false", "off", "no", "none", ""}
 # Other settings make the comparison of the old and the new graphics driver pointless.
 _NO_COMPARISON = {"old_driver": None, "driver_test": ""}
 _ONE_LIMIT = "Set Frame Limit in the Performance tab of the Steam menu to Off, so that two limits do not work against each other."
+_EXACT = "Mode: exact. This SteamOS and Proton can tie each frame to a refresh of the screen."
+_TIMER = "Mode: timer, with little input lag. SteamOS 3.10 with Proton Experimental would make it more even."
 AUTO, ON, OFF, LABEL = range(4)  # the player's choice for the upscaler upgrade
 _NEW_DRIVER = "The graphics driver changed. The next session warms it up, the one after that is measured again."
 
@@ -623,7 +625,8 @@ class Engine:
             results, notes = await search.facts(game.name, appid)
         else:
             results, notes = await search.research(
-                game.name, appid, settings.search_provider, settings.search_keys, search.device(self.hardware)
+                game.name, appid, settings.search_provider, settings.search_keys, search.device(self.hardware),
+                smooth=bool(self.store.games[game.appid].get("pace")),
             )
         for note in notes:
             self._log.info("Search: %s", settings.redact(note))
@@ -1170,7 +1173,7 @@ class Engine:
         game, limit = self.installed.get(record["appid"]), record.get("pace_fps")
         if not limit or not self.settings.driver or not game or game.shortcut or self._mako(record):  # MAKO has its own limit for real frames
             return []
-        return pace.options(limit, self.hardware.get("refresh_hz") or 60, self._multiplier(record) or 1)
+        return pace.options(limit, self.hardware.get("refresh_hz") or 60, self._multiplier(record) or 1, detector.timed(game, self.steam))
 
     def _no_pace(self, record: dict) -> str:
         """Why it cannot work for this game."""
@@ -1294,7 +1297,10 @@ class Engine:
                 return "Not active yet", f"This game was started without the limit of {limit} FPS. Close it fully and start it again."
         if not real.frames:
             return "On", f"The game was started with the limit of {limit} real FPS." if env else ""
-        return pace.live(real, limit, self.hardware.get("refresh_hz") or 60, multiplier)
+        title, text = pace.live(real, limit, self.hardware.get("refresh_hz") or 60, multiplier)
+        if env and multiplier == 1 and limit < (self.hardware.get("refresh_hz") or 60):
+            text += f" {_EXACT if 'dxgi.maxFrameLatency=1' in env[0] else _TIMER}"
+        return title, text
 
     async def counter(self) -> dict:
         """Steam says that its FPS counter is on. Is it really drawn? A program of its own does that, and it can crash."""

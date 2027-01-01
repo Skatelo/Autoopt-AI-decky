@@ -46,9 +46,10 @@ def device(hardware: dict) -> str:
     return re.split(r" / |/| \[", card)[0]
 
 
-def queries(game: str, machine: str = "Steam Deck") -> list[str]:
+def queries(game: str, machine: str = "Steam Deck", smooth: bool = False) -> list[str]:
     name = re.sub(r"[\u2122\u00ae\u00a9\"]", "", game).strip()
-    return [
+    pacing = [f'"{name}" {machine or "PC"} frame pacing stutter input lag V-Sync frame limit fix'] if smooth else []
+    return pacing + [
         f'"{name}" Steam Deck SteamOS optimized settings (site:steamdeckhq.com OR site:protondb.com '
         "OR site:reddit.com/r/SteamDeck OR site:reddit.com/r/SteamOS)"
         if machine == "Steam Deck"
@@ -315,7 +316,7 @@ async def check(provider: str, keys: dict[str, str]) -> tuple[bool, str]:
 
 
 async def research(
-    game: str, appid: str, provider: str, keys: dict[str, str], machine: str = "Steam Deck"
+    game: str, appid: str, provider: str, keys: dict[str, str], machine: str = "Steam Deck", smooth: bool = False
 ) -> tuple[list[Result], list[str]]:
     """Search with the best available engine. Returns results and notes on what failed."""
     order = _order(provider, keys)
@@ -324,7 +325,7 @@ async def research(
         notes = []
         for name in order:
             results = []
-            for query in queries(game, machine):
+            for query in queries(game, machine, smooth):
                 try:
                     results += await _ENGINES[name](query, keys.get(name, ""))
                 except net.HttpError as error:
@@ -349,4 +350,4 @@ async def research(
         for result in results:
             if result.url.startswith("http") and result.snippet:
                 unique.setdefault(result.url, result)
-    return list(unique.values())[:16], [note for _, notes in outcomes for note in notes]
+    return list(unique.values())[:22 if smooth else 16], [note for _, notes in outcomes for note in notes]

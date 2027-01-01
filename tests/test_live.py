@@ -101,7 +101,7 @@ def now(game, monkeypatch):  # noqa: F811
 
 
 STARTED = {"SteamAppId=1", "VKD3D_FRAME_RATE=45", "VKD3D_SWAPCHAIN_LATENCY_FRAMES=2",
-           "DXVK_CONFIG=dxgi.maxFrameLatency=2;d3d9.maxFrameLatency=2;dxgi.maxFrameRate=45;d3d9.maxFrameRate=45"}
+           "DXVK_CONFIG=dxgi.syncInterval=1;d3d9.presentInterval=1;dxgi.maxFrameLatency=2;d3d9.maxFrameLatency=2;dxgi.maxFrameRate=45;d3d9.maxFrameRate=45"}
 
 
 def test_nothing_runs(now):
@@ -119,6 +119,17 @@ def test_it_works(now):
     now.started = STARTED
     found = now.look()
     assert found["fps"] == "45 FPS" and found["pace"] == "Working" and "100%" in found["text"] and found["name"]
+    assert "Mode: timer" in found["text"]
+
+
+def test_it_says_when_frames_are_tied_to_the_screen(now, monkeypatch):
+    monkeypatch.setattr(detector, "timed", lambda game, root: True)
+    on(now)
+    now.started = {item.replace("maxFrameLatency=2", "maxFrameLatency=1") for item in STARTED}
+    found = now.look()
+    assert found["pace"] == "Working" and "Mode: exact" in found["text"]
+    now.started = STARTED  # started before SteamOS or Proton was updated
+    assert now.look()["pace"] == "Not active yet"
 
 
 def test_the_game_runs_since_before_the_switch(now):
@@ -146,9 +157,10 @@ def test_paused_says_why(now):
 def test_generated_frames_are_told_apart(now):
     record(now)["stack"], record(now)["framegen"] = [LSFG], 2
     on(now)
-    now.started, now.frames = STARTED, [(90, 260)]
+    now.started = {item.replace("dxgi.syncInterval=1;d3d9.presentInterval=1;", "") for item in STARTED}  # V-Sync stays off for LSFG-VK
+    now.frames = [(90, 260)]
     found = now.look()
-    assert found["fps"] == "90 FPS, 45 of them real" and found["pace"] == "Working"
+    assert found["fps"] == "90 FPS, 45 of them real" and found["pace"] == "Working" and "Mode" not in found["text"]
 
 
 def test_no_numbers(now):

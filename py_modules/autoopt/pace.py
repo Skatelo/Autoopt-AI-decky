@@ -6,6 +6,12 @@ translation of DirectX to Vulkan (DXVK, VKD3D-Proton) has a limiter of its own, 
 
 A limit alone can add input lag, because finished frames wait in a queue. So the queue gets shorter too.
 DXVK_FRAME_RATE, which many guides name, is gone since Proton 11. The options here work in Proton 9 to 11.
+
+Measured with real Proton builds and a test game on a server, 45 FPS on a simulated 90 Hz screen:
+- Where DXVK can name the refresh for each frame (``detector.timed``), 96 % of the frames were even instead of 84 %. That needs V-Sync,
+  so it is switched on from outside. A queue of 1 then saved about 21 ms against 2.
+- Elsewhere V-Sync changed nothing, and a queue of 1 was no better than 2.
+- VKD3D-Proton with a queue of 1 fell from 45 to 30 FPS: processor and graphics card then take turns. So it always gets 2.
 """
 from __future__ import annotations
 
@@ -57,10 +63,15 @@ def limited(limit: int, screen: int, multiplier: int = 1) -> bool:
     return multiplier > 1 or limit < screen
 
 
-def options(limit: int, screen: int, multiplier: int = 1) -> list[str]:
-    dxvk = {"maxFrameLatency": QUEUE, **({"maxFrameRate": limit} if limited(limit, screen, multiplier) else {})}
-    text = ";".join(f"{api}.{key}={value}" for key, value in dxvk.items() for api in ("dxgi", "d3d9"))
-    return [f'DXVK_CONFIG="{text}"', f"VKD3D_SWAPCHAIN_LATENCY_FRAMES={QUEUE}"] + ([f"VKD3D_FRAME_RATE={limit}"] if limited(limit, screen, multiplier) else [])
+def options(limit: int, screen: int, multiplier: int = 1, timed: bool = False) -> list[str]:
+    dxvk = []
+    if multiplier == 1:  # frame generators ask for V-Sync off
+        dxvk += ["dxgi.syncInterval=1", "d3d9.presentInterval=1"]
+    queue = 1 if timed and multiplier == 1 and limit < screen else QUEUE
+    dxvk += [f"{api}.maxFrameLatency={queue}" for api in ("dxgi", "d3d9")]
+    if limited(limit, screen, multiplier):
+        dxvk += [f"{api}.maxFrameRate={limit}" for api in ("dxgi", "d3d9")]
+    return [f'DXVK_CONFIG="{";".join(dxvk)}"', f"VKD3D_SWAPCHAIN_LATENCY_FRAMES={QUEUE}"] + ([f"VKD3D_FRAME_RATE={limit}"] if limited(limit, screen, multiplier) else [])
 
 
 def live(real: Meter, limit: int, screen: int, multiplier: int = 1) -> tuple[str, str]:
