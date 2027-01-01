@@ -1,5 +1,8 @@
 """Live Check, and Steam's FPS counter: is it really drawn?"""
 import asyncio
+import pathlib
+import subprocess
+import sys
 
 import pytest
 from conftest import APPID
@@ -36,6 +39,26 @@ def test_frame_generation_inside_the_game_is_seen(tmp_path, name, found):
     thread(tmp_path, 11, name)
     (tmp_path / "12").mkdir()
     assert detector.generator(APPID, tmp_path) == found
+
+
+@pytest.mark.skipif(not pathlib.Path("/proc/self/task").exists(), reason="needs Linux")
+@pytest.mark.parametrize("name, found", [
+    ("AMD FSR Interpolation Thread", "FSR"), ("AMD ML Interpolation Thread", "FSR"), ("XeSS-FG Presenter Thread", "XeSS"), ("AMD FSR Presenter", "")])
+def test_frame_generation_is_seen_in_a_real_process(name, found):
+    """Linux itself shortens the names that the libraries give their threads."""
+    code = """if True:
+        import sys, threading
+        def work():
+            open(f"/proc/self/task/{threading.get_native_id()}/comm", "w").write(sys.argv[1])
+            print("ready", flush=True)
+            sys.stdin.read()
+        threading.Thread(target=work).start()
+    """
+    with subprocess.Popen([sys.executable, "-c", code, name], env={"SteamAppId": "424242424"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as game:
+        assert game.stdout.readline() == b"ready\n"
+        assert detector.generator("424242424") == found and detector.generator("424242425") == ""
+        game.stdin.close()
+    assert detector.generator("424242424") == ""
 
 
 def test_the_program_that_draws_the_counter(tmp_path):
@@ -163,6 +186,16 @@ def test_why_it_is_not_possible(now):
     now.follow = fps.Unavailable("This SteamOS version cannot report FPS yet")
     found = asyncio.run(go())
     assert found["pace"] == "Not possible" and "cannot report FPS yet." in found["text"]
+
+
+def test_right_after_switching_it_on(now):
+    switch(now)
+
+    async def go():
+        now.rig.running.add(APPID)
+        return await now.rig.engine.live()  # the screen is fitted a few seconds later
+
+    assert asyncio.run(go())["pace"] == "Starting"
 
 
 def test_a_game_autoopt_never_touched(now):

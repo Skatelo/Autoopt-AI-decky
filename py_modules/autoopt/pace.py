@@ -24,7 +24,9 @@ HITCH = 250  # ms: loading, not pacing
 EVEN = 0.9  # share of the frames for an even picture
 FIRST_WAIT, LONGEST_WAIT = 3.0, 48.0  # seconds between two looks whether the game could go faster
 STEP = 0.06  # a small one first, because most of the time the answer is no. Twice as much after every yes
-CLOSE, LOOSE = 0.97, 0.9  # share of the refreshes that must bring a new frame. Less if the frames come unevenly by themselves
+CLOSE, LOOSE = 0.97, 0.75  # share of the refreshes that must bring a new frame. Less if the frames come unevenly by themselves
+SPARE = 0.08  # how much that share may fall before the game counts as slower
+MORE = 1.03  # this many more frames on a faster screen: the slower one held the game back
 UNSURE = 4.0  # seconds to wait for a clear picture, while a scene changes
 LIGHTER = 12  # percent points less work for the graphics card: worth a look right away
 REPEAT = 10  # seconds: Steam sets the refresh rate too, for example when its menu opens
@@ -67,7 +69,7 @@ class Matcher:
         self.found, self.top = targets(self.rates), max(self.rates, default=0)
         self.target, self.back = 0, 0  # back: where to return if a faster rate does not work out
         self.wait, self.step = FIRST_WAIT, STEP
-        self.need, self.before = CLOSE, 0  # before: the target that looked a little too fast
+        self.need, self.before, self.had = CLOSE, 0, 0.0  # before: the target that looked a little too fast. had: the FPS before a look at a faster one
         self.load = self.tried = None  # how busy the graphics card is, and was when a faster rate did not work out
         self.frames: deque[float] = deque()  # since the last change
         self.recent: deque[float] = deque(maxlen=200)
@@ -107,7 +109,7 @@ class Matcher:
             return near  # several refreshes per frame: nothing waits for the screen, so the closest one is best
         # Just below it. Much lower would look as even in numbers, but without V-Sync the frames in between are skipped, and motion jumps.
         below = max((target for target in self.found if target <= 0.99 * rate), default=0)
-        return below if below >= 0.9 * rate else 0
+        return below if below >= 0.9 * rate and refresh(below, self.rates) < self.top else 0
 
     def _go(self, target: int, now: float, back: int = 0) -> int:
         self.target, self.back = target, back
@@ -130,12 +132,16 @@ class Matcher:
             if fit > 1.03 * self.back:  # but the game is faster than before
                 self.wait = FIRST_WAIT
                 return self._go(fit, now)
+            if self.had < 0.98 * self.back and rate > MORE * self.had and rate >= LOOSE * target:  # uneven by itself, and the slower screen skipped frames
+                if full:
+                    self.need, self.back, self.wait = rate / target - SPARE, 0, FIRST_WAIT
+                return self.target
             self.wait, self.tried = min(2 * self.wait, LONGEST_WAIT), self.load
             return self._go(self.back, now)
         if full and self.before and LOOSE * target <= rate < 0.98 * target:  # slower did not help, so the frames come unevenly by themselves
-            self.need = LOOSE
+            self.need = rate / target - SPARE  # going on would slow the screen down step by step, and the game with it
             return self._go(self.before, now)
-        if rate < (self.need if full else LOOSE - 0.02) * target:  # the screen is too fast for the game
+        if rate < (self.need if full else min(self.need, 0.88)) * target:  # the screen is too fast for the game
             self.slow = self.slow or now
             fit = self._fit() if full and (self._settled() or now - self.slow >= UNSURE) else self.target
             if fit == self.target:
@@ -150,18 +156,19 @@ class Matcher:
             return self.target
         if self.back:
             self.wait, self.step = FIRST_WAIT, 2 * self.step
-            return self._climb(now)
+            return self._climb(now, rate)
         if rate > 1.03 * target:  # only possible where each frame has more than one refresh
             return self._go(self._fit(), now)
         self.held = self.held or now
         if self.tried is not None and self.load <= self.tried - LIGHTER:
             self.wait, self.tried = FIRST_WAIT, None
         if refresh(target, self.rates) == target and now - self.held >= self.wait:
-            return self._climb(now)
+            return self._climb(now, rate)
         return self.target
 
-    def _climb(self, now: float) -> int:
+    def _climb(self, now: float, rate: float) -> int:
         """A game that waits for the screen cannot show how fast it could be. Only a faster screen can tell."""
+        self.had = rate
         higher = min((item for item in self.found if item >= (1 + self.step) * self.target), default=self.top)
         return self._go(0 if higher >= self.top else higher, now, self.target)
 

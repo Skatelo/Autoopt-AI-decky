@@ -183,8 +183,8 @@ Sources: [OptiScaler's wiki](https://github.com/optiscaler/OptiScaler/wiki), [MA
 On a console, a game feels smooth because every frame stays on the screen equally long. At 52 FPS on a 90 Hz screen that is impossible: some frames stay for one refresh and others for two. Limiters solve this by slowing the game down to 45. **Console Smoothness changes the screen instead and sets no FPS limit.**
 
 1. **The refresh rate follows the FPS.** At 52 FPS the screen runs at 52 Hz. At 41 FPS it runs at 82 Hz, so every frame stays for two refreshes. When a scene gets heavier or lighter, AutoOpt goes along after a few seconds.
-2. **Generated frames count like real ones.** AutoOpt measures the frames that reach the screen. So it works with the frame generation of FSR, XeSS and DLSS, with OptiScaler, LSFG-VK and MAKO, at any number of frames and with any upscaler, without setting anything.
-3. **It finds frame generation by itself.** It recognizes the threads that AMD's and Intel's libraries start while they generate frames, in the running game. LSFG-VK, MAKO, OptiScaler and NVIDIA's are found by their files and settings. Live Check names what it found.
+2. **Generated frames count like real ones.** AutoOpt measures the frames that reach the screen. So it works with the frame generation of FSR, XeSS and DLSS, with Apex Neural Rendering (ANR), OptiScaler, LSFG-VK and MAKO, at any number of frames and with any upscaler, without setting anything.
+3. **It finds frame generation by itself.** It recognizes the threads that AMD's and Intel's libraries start while they generate frames, in the running game. LSFG-VK, MAKO, OptiScaler and NVIDIA's are found by their files and settings. ANR writes into its log how many frames it adds, and AutoOpt reads that, so real frames are counted correctly from 2x up, also if you change it while you play. Live Check names what it found.
 4. **It stays calm.** A game that waits for the screen cannot show that it could be faster. So AutoOpt briefly tries a slightly faster rate: after 3 seconds, then less and less often, down to about once a minute. If the graphics card suddenly has less to do, it looks right away.
 5. **Steadier graphics.** The AI lowers first what causes sudden dips, and it searches the web for known fixes against uneven pacing and input lag in this game.
 
@@ -203,25 +203,26 @@ It works at once in a running game and ends with it. Switch V-Sync on in the gam
 
 | Test game | Even frames, off | Even frames, on | FPS shown, off | FPS shown, on |
 |---|---|---|---|---|
-| OLED, steady 57 FPS | 57% | 96% | 56.9 | 56.3 |
-| OLED, 50, then 75, then 58 FPS | 71% | 96% | 61.0 | 59.7 |
-| OLED, simulated 2x frame generation, V-Sync off, 60 then 76 FPS | 67% | 92% | 66.7 | 63.1 |
-| LCD, 50, then 43 FPS | 70% | 96% | 45.5 | 46.1 |
-| OLED, 41, then 34 FPS | 69% | 89% | 37.0 | 37.4 |
+| OLED, steady 57 FPS | 57% | 95% | 56.9 | 55.8 |
+| OLED, 50, then 75, then 58 FPS | 71% | 95% | 61.0 | 59.0 |
+| OLED, simulated 2x frame generation, V-Sync off, 60 then 76 FPS | 67% | 93% | 66.7 | 60.1 |
+| OLED, simulated 3x frame generation, V-Sync off, 60 then 75 FPS | 66% | 92% | 66.9 | 61.6 |
+| LCD, 50, then 43 FPS | 70% | 95% | 45.5 | 46.1 |
+| OLED, 41, then 34 FPS | 69% | 85% | 37.0 | 37.2 |
 
-Each number is the average of 3 runs of about a minute. A frame counts as even if it stays on the screen within 15% as long as the frames around it. The generated frames came from the test game, not from FSR, XeSS, DLSS or LSFG-VK. Input lag was not measured for this version.
+Each number is the average of 3 runs of about a minute. A frame counts as even if it stays on the screen within 15% as long as the frames around it. The generated frames came from the test game, not from FSR, XeSS, DLSS, ANR or LSFG-VK. Input lag was not measured for this version.
 
 **Limits**
 
 - It needs Game Mode and a screen whose refresh rate SteamOS can change: the Steam Deck LCD (40 to 60 Hz) and OLED (45 to 90 Hz). Most external screens and many other handhelds have a fixed rate or VRR. With VRR, the screen follows the game by itself, so leave that on.
 - Below 45 FPS on the OLED and 40 on the LCD, frames need two or more refreshes each. That is better than before, but not perfect. Frame generation that lifts the game above that helps.
-- No limit is set, but the screen stays just below the game's speed. In the tests, up to 2% fewer frames were shown with V-Sync on, and about 5% fewer with frame generation and V-Sync off.
+- No limit is set, but the screen stays just below the game's speed. In the tests, up to 3% fewer frames were shown with V-Sync on, and 8 to 10% fewer with frame generation and V-Sync off. After the game suddenly gets faster, the screen can need 20 seconds or more to catch up.
 - It cannot remove stutter from loading or from building shaders.
 - Nothing was tested on a physical device yet.
 
 Versions 1.20 to 1.22 set an FPS limit here. It goes away with the next start of the game after the update.
 
-Sources: [gamescope's protocol](https://github.com/ValveSoftware/gamescope/blob/master/protocol/gamescope-control.xml), [AMD's frame generation library](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), [Intel's](https://github.com/intel/xess), [DXVK's settings](https://github.com/doitsujin/dxvk/blob/master/dxvk.conf).
+Sources: [gamescope's protocol](https://github.com/ValveSoftware/gamescope/blob/master/protocol/gamescope-control.xml), [AMD's frame generation library](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), [Intel's](https://github.com/intel/xess), [DXVK's settings](https://github.com/doitsujin/dxvk/blob/master/dxvk.conf), [ANR](https://github.com/apex-compute/ANR).
 
 ## Hidden cores
 

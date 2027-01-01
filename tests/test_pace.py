@@ -1,6 +1,7 @@
 """Console Smoothness: the screen follows the frames, real and generated ones, without any FPS limit."""
 import asyncio
 import random
+import struct
 
 import pytest
 from conftest import APPID
@@ -88,6 +89,85 @@ def test_generated_frames_count_like_real_ones(generated, sync):
     assert share >= 0.9 and shown >= 0.93 * 60
 
 
+@pytest.mark.parametrize("screen, rate, hz", [(OLED, 41, 82), (OLED, 34, 68), (OLED, 26, 78), (LCD, 28, 56)])
+def test_slow_games_get_several_refreshes_per_frame(screen, rate, hz):
+    game = Game(screen)
+    share, shown = game.play(rate, 60)
+    assert pace.refresh(game.matcher.target, screen) == hz and share >= 0.95 and shown >= 0.98 * rate
+    assert Game([screen[-1]]).play(rate, 60)[0] < 0.9
+
+
+def test_a_slow_game_that_gets_faster_is_followed():
+    """Here nothing waits for the screen, so the FPS show it at once. No look at a faster rate is needed."""
+    game = Game(OLED)
+    game.play(34, 30)
+    game.changes.clear()
+    assert game.play(40, 20)[0] >= 0.95 and len(game.changes) <= 2 and game.matcher.target == 40
+    assert game.play(200, 40)[1] == pytest.approx(90, abs=0.5) and game.matcher.target == 0  # all the screen can do
+
+
+def test_from_half_to_full_speed_in_one_go():
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed = 45, 0.0  # 90 Hz, two refreshes per frame
+    for _ in range(190):
+        matcher.add(1000 / 90)
+    assert matcher.decide(5.0) == 0
+
+
+@pytest.mark.parametrize("rate", [33, 35, 38])
+def test_the_lcd_has_nothing_for_these(rate):
+    game = Game(LCD)
+    before = Game([60]).play(rate, 60)
+    assert game.play(rate, 60) == before and not game.changes  # nothing gained, nothing lost
+    title, text = game.matcher.state()
+    assert title == "Uneven here" and "60 Hz" in text and "no refresh rate for that" in text
+
+
+@pytest.mark.parametrize("noise", [0.2, 0.3])
+@pytest.mark.parametrize("rate", [57, 72, 80])
+@pytest.mark.parametrize("seed", range(3))
+def test_very_uneven_frames_do_not_pull_the_screen_down(noise, rate, seed):
+    """Until version 1.23.0 the screen went down step by step, and up to a quarter of the frames was never shown."""
+    free, game = Game([90], False, noise), Game(OLED, False, noise)
+    free.random, game.random = random.Random(seed), random.Random(seed)
+    assert game.play(rate, 120)[1] >= 0.82 * free.play(rate, 120)[1]
+    assert min(target or 90 for now, target in game.changes if now > 30) >= 0.8 * rate
+
+
+def test_frames_that_are_uneven_at_any_rate():
+    """One slower screen is tried. It does not help, so it goes back and never that low again."""
+    matcher, now, seen = pace.Matcher(OLED), 0.0, []
+    for number in range(1, 2000):
+        ms = 1000 / pace.refresh(matcher.target, OLED) * (2 if number % 7 == 0 else 1)
+        now += ms / 1000
+        matcher.add(ms)
+        before = matcher.target
+        if matcher.decide(now) != before:
+            seen.append(matcher.target)
+    assert seen[:3] == [78, 68, 78] and min(seen[3:]) >= 78
+
+
+def test_a_hitch_while_trying_a_faster_rate_is_no_answer():
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.back, matcher.had, matcher.changed = 71, 67, 58.0, 0.0
+    for _ in range(70):
+        matcher.add(1000 / 62)
+    assert matcher.decide(5.0) == 71 and matcher.back == 67  # promising, but one second is not enough
+    for _ in range(60):
+        matcher.add(1000 / 62)
+    assert matcher.decide(6.0) == 71 and matcher.back == 0 and matcher.need == pytest.approx(62 / 71 - pace.SPARE, abs=0.01)
+
+
+def test_the_load_is_a_moving_average():
+    matcher = pace.Matcher(OLED)
+    matcher.busy(None)
+    assert matcher.load is None
+    matcher.busy(90)
+    matcher.busy(None)
+    matcher.busy(50)
+    assert matcher.load == 70
+
+
 def test_without_v_sync_it_does_not_creep_down():
     """A slower screen would look more even in numbers while it skips frames."""
     game = Game(OLED, False, 0.06, generated=2)
@@ -104,6 +184,44 @@ def test_it_speeds_up_again_when_the_scene_gets_lighter(load, seconds):
     game.play(52, 10)
     share, shown = game.play(52, 20)
     assert share >= 0.95 and shown >= 0.95 * 52
+
+
+def steady(matcher, rate, begin, end):
+    """Frames at exactly this rate. Returns the last answer."""
+    for number in range(round((end - begin) * rate)):
+        matcher.add(1000 / rate)
+        matcher.decide(begin + number / rate)
+    return matcher.target
+
+
+def test_less_work_for_the_graphics_card_is_noticed_right_away():
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed, matcher.wait, matcher.load, matcher.tried = 50, 0.0, pace.LONGEST_WAIT, 95, 95
+    assert steady(matcher, 50, 0, 20) == 50  # the next look is due after 48 seconds
+    matcher.load = 95 - pace.LIGHTER + 1
+    assert steady(matcher, 50, 20, 25) == 50
+    matcher.load = 95 - pace.LIGHTER
+    assert steady(matcher, 50, 25, 25.5) > 50
+
+
+def test_after_a_yes_it_goes_on_at_once():
+    """From 45 to 90 Hz in a few seconds, not in a minute."""
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.back, matcher.had, matcher.changed = 50, 47, 47.0, 0.0
+    assert steady(matcher, 50, 0, pace.SETTLE + pace.WINDOW + 0.1) > 50 and matcher.back == 50
+
+
+def test_a_loading_picture_does_not_move_the_screen():
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed = 50, 0.0
+    steady(matcher, 50, 0, 3)
+    assert steady(matcher, 3, 3, 30) == 50 and max(matcher.recent) == 20
+
+
+def test_a_much_slower_screen_is_no_fit():
+    """It would look even in numbers, but every sixth frame would be skipped."""
+    assert steady(pace.Matcher([48, 60]), 28, 0, 20) == 0
+    assert steady(pace.Matcher([48, 60]), 24.6, 0, 20) == 24
 
 
 def test_a_new_scene_takes_one_change():
@@ -144,6 +262,7 @@ def test_a_screen_with_one_refresh_rate(screen):
 def test_the_screen_is_asked_to_change_and_the_fps_never(runtime, monkeypatch):  # noqa: F811
     clock = iter(range(10**9))
     monkeypatch.setattr(pace.time, "monotonic", lambda: next(clock) / 50)
+    monkeypatch.setattr(pace, "REPEAT", 1)
 
     async def go():
         async with Compositor(runtime, [19.2] * 400) as server:
@@ -158,7 +277,18 @@ def test_the_screen_is_asked_to_change_and_the_fps_never(runtime, monkeypatch): 
     assert {target for target, _ in server.targets} >= {51} and server.asked[0] == int(APPID)
     assert all(flags & 2 and flags & 4 for _, flags in server.targets)  # 4: only_change_refresh_rate
     assert {flags & 1 for _, flags in server.targets} == {0, 1}  # the built-in screen and an external one
-    assert len(server.targets) >= 2 * 2
+    asked = [target for target, _ in server.targets[::2]]
+    assert any(target and target == again for target, again in zip(asked, asked[1:]))  # Steam may have changed it in between
+
+
+def test_a_refused_request_is_an_error():
+    async def go():
+        reader = asyncio.StreamReader()
+        reader.feed_data(struct.pack("=III", 1, 12 << 16, 0))  # wl_display.error
+        return await fps.read_event(reader)
+
+    with pytest.raises(ConnectionError, match="refused"):
+        asyncio.run(go())
 
 
 def test_the_normal_refresh_rate_comes_back(runtime):  # noqa: F811
@@ -264,6 +394,53 @@ def test_after_a_crash_the_screen_gets_its_normal_rate(game):
     assert game.log == ["released"]
 
 
+def test_the_screen_learns_how_busy_the_graphics_card_is(game, monkeypatch):
+    switch(game)
+    monkeypatch.setattr(detector, "gpu_busy", lambda: 73)
+
+    async def go():
+        game.rig.running.add(APPID)
+        await game.rig.engine.watch_fps()
+        load = game.rig.engine._pacing[APPID][1].load
+        game.rig.running.clear()
+        await game.rig.engine.watch_fps()
+        return load
+
+    assert asyncio.run(go()) == 73 and not game.rig.engine._pacing
+
+
+def test_a_working_one_is_left_alone(game):
+    switch(game)
+
+    async def go():
+        await game.rig.engine._fit_screen({APPID})
+        first = game.rig.engine._pacing[APPID]
+        await asyncio.sleep(0)
+        await game.rig.engine._fit_screen({APPID})
+        assert game.rig.engine._pacing[APPID] is first and game.log == [f"follow {APPID}"]
+        await game.rig.engine.release_screen()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("problem", [fps.Unavailable("Only in Game Mode"), ConnectionResetError()])
+def test_no_game_mode_after_a_crash_is_fine(game, monkeypatch, problem):
+    async def release():
+        raise problem
+
+    monkeypatch.setattr(pace, "release", release)
+    game.rig.engine._fitted.touch()
+    asyncio.run(game.rig.engine.release_screen())
+    assert not game.rig.engine._fitted.exists()
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_ai_hears_about_it_only_if_it_is_on(game, on):
+    switch(game, on)
+    notes = game.rig.engine._notes(APPID, detector.Scan(), patcher.Context())
+    assert any("CONSOLE SMOOTHNESS" in note for note in notes) == on
+
+
 def test_no_limit_is_set_anywhere(game):
     switch(game)
     options = steam(game.rig, "gamemoderun %command%")
@@ -303,6 +480,8 @@ def test_frame_generation_is_noticed_while_playing(game):
 
     asyncio.run(session("", "FSR", "FSR"))
     assert record(game)["seen_framegen"] == "FSR" and game.rig.engine._multiplier(record(game)) == 2
+    asyncio.run(session("FSR", "FSR", "FSR", ""))  # back in the menu at the end
+    assert record(game)["seen_framegen"] == "FSR"
     asyncio.run(session("FSR", "", ""))
     assert not record(game)["seen_framegen"] and game.rig.engine._multiplier(record(game)) == 1
 

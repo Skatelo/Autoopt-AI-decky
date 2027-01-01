@@ -93,6 +93,7 @@ class Engine:
         self._pacing: dict[str, tuple[asyncio.Task, pace.Matcher]] = {}  # the running game the screen follows
         self._pace_problem = ""
         self._seen: dict[str, list[str]] = {}  # frame generation in the running games, at every look
+        self._anr: dict[str, tuple[list[Path], list[int]]] = {}  # where ANR writes its logs, and the shown frames per real one it told
         self._drivers_checked = asyncio.Event()
         self._held = settings_dir / "clock_held"  # exists while the clock is raised, so that a crash cannot leave it so
         self._fitted = settings_dir / "screen_fitted"  # the same for the refresh rate
@@ -833,6 +834,8 @@ class Engine:
         for appid, (_, meter, _) in self._meters.items():
             if meter.frames:
                 self._seen.setdefault(appid, []).append(await asyncio.to_thread(detector.generator, appid))
+                if told := await self._anr_now(appid):
+                    self._anr[appid][1].append(told)
             if meter.frames and (live := await asyncio.to_thread(detector.mako_live, self.home, appid)):
                 if self._live.setdefault(appid, live) != live:
                     self._live[appid] = {**live, "frame_gen": True, "multiplier": 0}  # changed while playing: no single number fits
@@ -848,6 +851,7 @@ class Engine:
             meter = drivers.SplitMeter()
             self._live.pop(appid, None)
             self._seen.pop(appid, None)
+            self._anr.pop(appid, None)
             task = asyncio.create_task(fps.measure(appid, meter, fps.MAX_SECONDS - done))
             self._meters[appid] = task, meter, phase
             self._mark_start(appid)
@@ -876,6 +880,8 @@ class Engine:
         record = self.store.games.setdefault(appid, {"appid": appid, "name": game.name if game else appid, "status": "new"})
         if seen := self._seen.pop(appid, []):  # most of the time counts, not one visit to the game's menu
             record["seen_framegen"] = max(set(seen), key=seen.count)
+        told = self._anr.pop(appid, ([], []))[1]
+        record["anr"] = max(set(told), key=told.count) if told else 0
         if record.get("warmup"):  # a new driver builds its shaders again, so this session says nothing about the settings
             if meter.seconds >= fps.MIN_SECONDS:
                 await self._set(appid, warmup=False)
@@ -891,10 +897,23 @@ class Engine:
                 record, f"{record['name']}: {new['before']['average']} → {new['after']['average']} FPS after optimizing"
             )
 
+    async def _anr_now(self, appid: str) -> int:
+        """Shown frames per real one, if Apex Neural Rendering is in this game and tells it. Otherwise 0."""
+        if appid not in self._anr:  # once per session, because it looks through the game's folder
+            game = self.installed.get(appid)
+            scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home) if game else detector.Scan()
+            self._anr[appid] = detector.anr_folders(scan), []
+        return await asyncio.to_thread(detector.anr_live, self._anr[appid][0])
+
     @staticmethod
-    def _generated(record: dict) -> bool:
+    def _told(record: dict) -> int:
+        """The same for the last session. Nothing if another tool adds frames on top, because ANR does not know about those."""
+        return 0 if clarity.adders(record.get("stack", [])) else record.get("anr", 0)
+
+    @classmethod
+    def _generated(cls, record: dict) -> bool:
         """Does a frame generator add to the measured FPS?"""
-        if chosen := record.get("framegen"):
+        if chosen := record.get("framegen") or cls._told(record):
             return chosen > 1
         return bool(clarity.generators(record.get("stack", []))) or record.get("own_framegen", False) or any(
             _FRAME_GEN.search(change["key"]) and str(change["new"]).strip().lower() not in _OFF
@@ -904,7 +923,7 @@ class Engine:
     @classmethod
     def _multiplier(cls, record: dict) -> int:
         """Shown frames per real frame. 1: nothing is generated, 0: unknown."""
-        if chosen := record.get("framegen"):
+        if chosen := record.get("framegen") or cls._told(record):
             return chosen
         if not cls._generated(record):
             return 1
@@ -1214,10 +1233,18 @@ class Engine:
         multiplier, inside = self._multiplier(record), await asyncio.to_thread(detector.generator, appid)
         if inside and multiplier == 1:
             multiplier = 2  # switched on in this session
-        tool = inside or " + ".join(item["name"] for item in clarity.generators(record.get("stack", [])))
+        stack = record.get("stack", [])
+        tool = inside or " + ".join(item["name"] for item in clarity.generators(stack))
+        told = 0 if inside or clarity.adders(stack) else await self._anr_now(appid)
+        if told > 1:
+            multiplier, tool = told, f"Apex Neural Rendering, {told}x"
+        elif told:
+            multiplier = 1
         speed = f"{meter.average:.0f} FPS" + (f", about {meter.average / multiplier:.0f} of them real" if multiplier > 1 else "") if meter.frames else ""
         title, text = self._live_pace(appid, record)
-        if tool:
+        if told == 1:
+            text = f"{text} {tool} is set up, but adds no frames right now. For more frames, turn frame generation on in the game's menu.".strip() if tool else text
+        elif tool:
             text = f"{text} Frame generation found: {tool}.".strip()
         return {
             "name": self.installed[appid].name, "fps": speed or "FPS unknown", "pace": title,

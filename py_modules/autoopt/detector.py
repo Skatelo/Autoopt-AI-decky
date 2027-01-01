@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -162,6 +163,7 @@ def game_environment(appid: str, proc: Path = Path("/proc")) -> set[str]:
 
 
 # Threads that AMD's and Intel's libraries start when frame generation is switched on, and end when it is off. Linux keeps 15 letters.
+_ANR_SILENT = 30  # seconds without news: it stopped
 _GENERATORS = {"AMD FSR Interpo": "FSR", "AMD ML Interpol": "FSR", "XeSS-FG Present": "XeSS"}
 
 
@@ -826,6 +828,52 @@ def mako_live(home: Path, appid: str, proc: Path = Path("/proc")) -> dict | None
             settings.pop("light")  # its mode is one of those
         newest, found = time, {"frame_gen": active, **settings}
     return found
+
+
+def anr_folders(scan: Scan) -> list[Path]:
+    """Where Apex Neural Rendering writes its logs: next to its settings, or inside OptiScaler."""
+    alone = [path.parent for path in scan.swaps if path.name.lower() == "anr.ini" and path.parent.name.lower() == "anr"]
+    hosts = [folder for path in scan.optiscaler for folder in (path.parent, path.parent / "OptiScaler")]
+    inside = [folder for host in dict.fromkeys(hosts) for folder in host.glob("custom/Apex Neural Rendering*")]
+    return alone + [place for folder in inside for place in (folder, folder / "dlssg")]
+
+
+_ANR_NEWS = re.compile(
+    rb"^\[(\d\d):(\d\d):(\d\d)\b[^\n]*?(?:\] pacing: (\d+) real frames in [^\n]*?evaluates ours (\d+) NVIDIA's (\d+)|(frame generation feature released))", re.M
+)
+
+
+def anr_live(folders: list[Path]) -> int:
+    """Shown frames per real one, from ANR's own log. 1: it generates none right now. 0: it tells nothing.
+
+    While it generates frames, it writes a line every 10 seconds with the number of real frames and of its own.
+    """
+    newest, log = 0.0, None
+    for folder in folders:
+        for path in (*folder.glob("nr_fg-*.log"), *folder.glob("anr-*.log")):
+            try:
+                changed = path.stat().st_mtime
+            except OSError:
+                continue
+            if changed > newest:
+                newest, log = changed, path
+    if not log:
+        return 0
+    if time.time() - newest > _ANR_SILENT:
+        return 1
+    try:
+        with log.open("rb") as file:
+            file.seek(max(0, log.stat().st_size - 200_000))
+            text = file.read()
+    except OSError:
+        return 0
+    news = list(_ANR_NEWS.finditer(text))
+    if not news or news[-1][7]:
+        return 1
+    hours, minutes, seconds, real, ours, theirs = map(int, news[-1].groups()[:6])
+    last = re.findall(rb"^\[(\d\d):(\d\d):(\d\d)\b", text, re.M)[-1]  # its upscaler may go on writing into the same file
+    age = (sum(int(part) * unit for part, unit in zip(last, (3600, 60, 1))) - hours * 3600 - minutes * 60 - seconds) % 86400
+    return 1 if age > _ANR_SILENT or not real else max(1, round(1 + (ours + theirs) / real))
 
 
 def _named(pattern: str, text: str) -> str:
