@@ -184,11 +184,12 @@ On a console, a game feels smooth because every frame stays on the screen equall
 
 1. **The refresh rate follows the FPS.** At 52 FPS the screen runs at 52 Hz. At 41 FPS it runs at 82 Hz, so every frame stays for two refreshes. When a scene gets heavier or lighter, AutoOpt goes along after a few seconds.
 2. **Generated frames count like real ones.** AutoOpt measures the frames that reach the screen. So it works with the frame generation of FSR, XeSS and DLSS, with Apex Neural Rendering (ANR), OptiScaler, LSFG-VK and MAKO, at any number of frames and with any upscaler, without setting anything.
-3. **It finds frame generation by itself.** It recognizes the threads that AMD's and Intel's libraries start while they generate frames, in the running game. LSFG-VK, MAKO, OptiScaler and NVIDIA's are found by their files and settings. ANR writes into its log how many frames it adds, and AutoOpt reads that, so real frames are counted correctly from 2x up, also if you change it while you play. Live Check names what it found.
-4. **It stays calm.** A game that waits for the screen cannot show that it could be faster. So AutoOpt briefly tries a slightly faster rate: after 3 seconds, then less and less often, down to about once a minute. If the graphics card suddenly has less to do, it looks right away.
-5. **Steadier graphics.** The AI lowers first what causes sudden dips, and it searches the web for known fixes against uneven pacing and input lag in this game.
+3. **It works with the frame generator, not against it.** A frame generator times its frames itself. So AutoOpt sets no limit and forces no V-Sync when it knows that one is used. It only brings the screen to the speed at which the frames come in. Without V-Sync, more frames can be finished than the screen shows, and every lost one breaks the rhythm of real and generated frames. AutoOpt counts the finished frames too, notices that, and speeds the screen up within a few seconds. While Steam's performance overlay is open, that count is often not usable, and it takes longer.
+4. **It finds frame generation by itself.** It recognizes the threads that AMD's and Intel's libraries start while they generate frames, in the running game. LSFG-VK, MAKO, OptiScaler and NVIDIA's are found by their files and settings. ANR writes into its log how many frames it adds, and AutoOpt reads that, so real frames are counted correctly from 2x up, also if you change it while you play. Live Check names what it found.
+5. **It stays calm.** A game that waits for the screen cannot show that it could be faster. So AutoOpt briefly tries a slightly faster rate: after 3 seconds, then less and less often, down to about once a minute. If the graphics card suddenly has less to do, it looks right away.
+6. **Steadier graphics.** The AI lowers first what causes sudden dips, and it searches the web for known fixes against uneven pacing and input lag in this game.
 
-It works at once in a running game and ends with it. Switch V-Sync on in the game's menu for the smoothest picture; in Direct3D 9 to 11 games AutoOpt does it from the next start, if **Tune Graphics Driver** is on and no frame generator is used. Leave Steam's **Frame Limit** off.
+It works at once in a running game and ends with it. Without frame generation, switch V-Sync on in the game's menu for the smoothest picture; in Direct3D 9 to 11 games AutoOpt does it from the next start, if **Tune Graphics Driver** is on and no frame generator is used. With frame generation, both settings work. V-Sync can add input lag, according to [AMD](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/docs/techniques/frame-interpolation-swap-chain.md) up to one refresh, and according to [NVIDIA](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_G.md) much more if more frames are generated than the screen can show. Leave Steam's **Frame Limit** off.
 
 **See whether it works.** Open this panel over the running game. **Live Check** at the top shows the FPS, the refresh rate and how many frames stay equally long:
 
@@ -203,12 +204,12 @@ It works at once in a running game and ends with it. Switch V-Sync on in the gam
 
 | Test game | Even frames, off | Even frames, on | FPS shown, off | FPS shown, on |
 |---|---|---|---|---|
-| OLED, steady 57 FPS | 57% | 95% | 56.9 | 55.8 |
-| OLED, 50, then 75, then 58 FPS | 71% | 95% | 61.0 | 59.0 |
-| OLED, simulated 2x frame generation, V-Sync off, 60 then 76 FPS | 67% | 93% | 66.7 | 60.1 |
-| OLED, simulated 3x frame generation, V-Sync off, 60 then 75 FPS | 66% | 92% | 66.9 | 61.6 |
-| LCD, 50, then 43 FPS | 70% | 95% | 45.5 | 46.1 |
-| OLED, 41, then 34 FPS | 69% | 85% | 37.0 | 37.2 |
+| OLED, steady 57 FPS | 57% | 93% | 56.9 | 55.2 |
+| OLED, 50, then 75, then 58 FPS | 71% | 95% | 61.0 | 59.7 |
+| OLED, simulated 2x frame generation, V-Sync off, 60 then 76 FPS | 67% | 92% | 66.7 | 62.1 |
+| OLED, simulated 3x frame generation, V-Sync off, 60 then 75 FPS | 66% | 88% | 66.9 | 60.1 |
+| LCD, 50, then 43 FPS | 70% | 94% | 45.5 | 45.9 |
+| OLED, 41, then 34 FPS | 69% | 84% | 37.0 | 37.2 |
 
 Each number is the average of 3 runs of about a minute. A frame counts as even if it stays on the screen within 15% as long as the frames around it. The generated frames came from the test game, not from FSR, XeSS, DLSS, ANR or LSFG-VK. Input lag was not measured for this version.
 
@@ -216,7 +217,7 @@ Each number is the average of 3 runs of about a minute. A frame counts as even i
 
 - It needs Game Mode and a screen whose refresh rate SteamOS can change: the Steam Deck LCD (40 to 60 Hz) and OLED (45 to 90 Hz). Most external screens and many other handhelds have a fixed rate or VRR. With VRR, the screen follows the game by itself, so leave that on.
 - Below 45 FPS on the OLED and 40 on the LCD, frames need two or more refreshes each. That is better than before, but not perfect. Frame generation that lifts the game above that helps.
-- No limit is set, but the screen stays just below the game's speed. In the tests, up to 3% fewer frames were shown with V-Sync on, and 8 to 10% fewer with frame generation and V-Sync off. After the game suddenly gets faster, the screen can need 20 seconds or more to catch up.
+- No limit is set, but the screen stays just below the game's speed. In the tests, up to 3% fewer frames were shown with V-Sync on, and 7 to 10% fewer with frame generation and V-Sync off. After the game suddenly got faster, the screen caught up within 5 seconds in 8 of 9 test runs. The other one took 23.
 - It cannot remove stutter from loading or from building shaders.
 - Nothing was tested on a physical device yet.
 

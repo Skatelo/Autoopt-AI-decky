@@ -7,10 +7,16 @@ refresh. At 40 FPS it picks 80 Hz by itself, so that every frame stays for two.
 
 What counts are the frames that reach the screen. Generated frames are among them, so this works the same with FSR, XeSS,
 LSFG-VK, MAKO or OptiScaler, and no number of generated frames has to be known.
+
+Without V-Sync, a game can also finish more frames than the screen shows, and the rest is lost. Motion is steadiest when the
+screen runs as fast as the frames come in: slower loses frames, faster shows some twice. gamescope does not tell how many come
+in, but one of its threads wakes up for each of them, and Linux counts that.
 """
 from __future__ import annotations
 
 import asyncio
+import socket
+import struct
 import time
 from collections import deque
 from pathlib import Path
@@ -23,12 +29,17 @@ SETTLE = 1.5  # seconds: gamescope waits 0.6 before it switches
 HITCH = 250  # ms: loading, not pacing
 EVEN = 0.9  # share of the frames for an even picture
 FIRST_WAIT, LONGEST_WAIT = 3.0, 48.0  # seconds between two looks whether the game could go faster
+FIRST_PAUSE = 12.0  # seconds without the counter after it was wrong. Twice as long each time, until it is right
 STEP = 0.06  # a small one first, because most of the time the answer is no. Twice as much after every yes
 CLOSE, LOOSE = 0.97, 0.75  # share of the refreshes that must bring a new frame. Less if the frames come unevenly by themselves
+SAME = 0.13  # a slower screen changed that share by less: the frames come unevenly by themselves
 SPARE = 0.08  # how much that share may fall before the game counts as slower
 MORE = 1.03  # this many more frames on a faster screen: the slower one held the game back
 UNSURE = 4.0  # seconds to wait for a clear picture, while a scene changes
 LIGHTER = 12  # percent points less work for the graphics card: worth a look right away
+FASTER = 1.05  # this many more frames than refreshes come in: the screen is too slow
+SEEN = 0.85  # share of the incoming frames that must reach the screen. Otherwise others are counted too, such as the performance overlay
+COUNT = 0.25  # seconds between two looks at the counter
 REPEAT = 10  # seconds: Steam sets the refresh rate too, for example when its menu opens
 
 # For Direct3D 9 to 11 on top: V-Sync, so that the game moves in step with the screen, and one frame less in the queue.
@@ -69,20 +80,42 @@ class Matcher:
         self.found, self.top = targets(self.rates), max(self.rates, default=0)
         self.target, self.back = 0, 0  # back: where to return if a faster rate does not work out
         self.wait, self.step = FIRST_WAIT, STEP
-        self.need, self.before, self.had = CLOSE, 0, 0.0  # before: the target that looked a little too fast. had: the FPS before a look at a faster one
+        self.need, self.before, self.share, self.had = CLOSE, 0, 0.0, 0.0  # before: the target that looked a little too fast. share: how many of its refreshes brought a new frame. had: the frames per second before a look at a faster one
         self.load = self.tried = None  # how busy the graphics card is, and was when a faster rate did not work out
         self.frames: deque[float] = deque()  # since the last change
+        self.counts: deque[tuple[float, int]] = deque()  # when, and how many frames had come in by then
+        self.others, self.more, self.told = 1.0, None, False  # others: how many times too high the counter is. told: the counter asked for this rate
+        self.doubt, self.pause = 0.0, FIRST_PAUSE  # until when the counter may not ask again, and how long after the next wrong one
         self.recent: deque[float] = deque(maxlen=200)
         self.changed = self.held = self.slow = None
 
     def add(self, ms: float) -> None:
         if ms > HITCH:
             self.frames.clear()
+            self.counts.clear()
             return
         self.frames.append(ms)
         self.recent.append(ms)
         while sum(self.frames) > WINDOW * 1000 + self.frames[0]:
             self.frames.popleft()
+
+    def count(self, now: float, total: int) -> None:
+        """How many frames the game has handed in so far."""
+        self.counts.append((now, total))
+        while now - self.counts[0][0] > WINDOW:
+            self.counts.popleft()
+
+    def _incoming(self, rate: float) -> float:
+        """Frames per second that the game hands in. At least those on the screen, and the same if nobody counts."""
+        if not self.counts or self.counts[-1][0] - self.counts[0][0] < 1:
+            return rate
+        looks = list(self.counts)
+        speeds = sorted((total - before) / (now - then) for (then, before), (now, total) in zip(looks, looks[1:]))
+        speeds = speeds[len(speeds) // 4:len(speeds) - len(speeds) // 4]  # the thread also wakes up for nothing at times, mostly in single looks
+        counted = sum(speeds) / len(speeds)
+        if rate < SEEN * min(counted / self.others, refresh(self.target, self.rates)) or counted < 0.9 * self.others * rate:
+            self.others = max(1.0, counted / rate)
+        return max(rate, counted / self.others)
 
     def busy(self, percent: int | None) -> None:
         if percent is not None:
@@ -99,9 +132,8 @@ class Matcher:
         half = len(frames) // 2
         return abs(sum(frames[:half]) - sum(frames[-half:])) <= 0.04 * sum(frames[:half])
 
-    def _fit(self) -> int:
-        """The target for what the game does now. 0 if the normal refresh rate is right, or if no rate suits it."""
-        rate = self._rate()
+    def _fit(self, rate: float) -> int:
+        """The target for this many frames per second. 0 if the normal refresh rate is right, or if no rate suits it."""
         if rate >= 0.97 * self.top:
             return 0
         near = min(self.found, key=lambda target: abs(target - rate), default=0)
@@ -112,9 +144,10 @@ class Matcher:
         return below if below >= 0.9 * rate and refresh(below, self.rates) < self.top else 0
 
     def _go(self, target: int, now: float, back: int = 0) -> int:
-        self.target, self.back = target, back
-        self.changed, self.held, self.before, self.slow = now, None, 0, None
+        self.target, self.back, self.told = target, back, False
+        self.changed, self.held, self.before, self.slow, self.more = now, None, 0, None, None
         self.frames.clear()
+        self.counts.clear()
         return target
 
     def decide(self, now: float) -> int:
@@ -122,14 +155,19 @@ class Matcher:
             self.changed = now
         if now - self.changed < SETTLE:
             self.frames.clear()
+            self.counts.clear()
             return self.target
         if len(self.rates) < 2 or sum(self.frames) < 1000:
             return self.target
         rate, target = self._rate(), self.target or self.top
-        full = sum(self.frames) >= 0.95 * WINDOW * 1000
-        if self.back and rate < CLOSE * target:  # the faster screen did not work out
-            self.step, fit = STEP, self._fit()
-            if fit > 1.03 * self.back:  # but the game is faster than before
+        full, incoming = sum(self.frames) >= 0.95 * WINDOW * 1000, self._incoming(rate)
+        skips = self.target > 0 and refresh(target, self.rates) == target and incoming > FASTER * target and now >= self.doubt
+        self.more = (self.more or now) if skips else None
+        if skips and now - self.more >= 1:
+            return self._jump(now, rate, incoming)
+        if self.back and rate < CLOSE * target and (full or not self.told):  # the faster screen did not work out
+            self.step, fit = STEP, self._fit(rate)
+            if fit > 1.03 * self.back or 0 < fit < 0.9 * self.back and self._settled():  # but the game is faster than before, or much slower by now
                 self.wait = FIRST_WAIT
                 return self._go(fit, now)
             if self.had < 0.98 * self.back and rate > MORE * self.had and rate >= LOOSE * target:  # uneven by itself, and the slower screen skipped frames
@@ -137,18 +175,20 @@ class Matcher:
                     self.need, self.back, self.wait = rate / target - SPARE, 0, FIRST_WAIT
                 return self.target
             self.wait, self.tried = min(2 * self.wait, LONGEST_WAIT), self.load
+            if self.told:
+                self.doubt, self.pause = now + self.pause, min(2 * self.pause, LONGEST_WAIT)
             return self._go(self.back, now)
-        if full and self.before and LOOSE * target <= rate < 0.98 * target:  # slower did not help, so the frames come unevenly by themselves
-            self.need = rate / target - SPARE  # going on would slow the screen down step by step, and the game with it
+        if full and self.before and abs(rate / target - self.share) < SAME and rate < 0.98 * target:  # slower did not help, so the frames come unevenly by themselves
+            self.need = max(self.share, rate / target) - SPARE  # going on would slow the screen down step by step, and the game with it
             return self._go(self.before, now)
         if rate < (self.need if full else min(self.need, 0.88)) * target:  # the screen is too fast for the game
             self.slow = self.slow or now
-            fit = self._fit() if full and (self._settled() or now - self.slow >= UNSURE) else self.target
+            fit = self._fit(rate) if full and (self._settled() or now - self.slow >= UNSURE) else self.target
             if fit == self.target:
                 return fit
             slightly, self.need = self.target if rate >= LOOSE * target else 0, CLOSE
             self._go(fit, now)
-            self.before = slightly
+            self.before, self.share = slightly, rate / target
             return fit
         self.slow = None
         if not self.target or not full:
@@ -156,20 +196,30 @@ class Matcher:
             return self.target
         if self.back:
             self.wait, self.step = FIRST_WAIT, 2 * self.step
-            return self._climb(now, rate)
+            self.pause = FIRST_PAUSE if self.told else self.pause
+            return self._climb(now, incoming, skips)
         if rate > 1.03 * target:  # only possible where each frame has more than one refresh
-            return self._go(self._fit(), now)
+            return self._go(self._fit(incoming), now)
         self.held = self.held or now
         if self.tried is not None and self.load <= self.tried - LIGHTER:
             self.wait, self.tried = FIRST_WAIT, None
         if refresh(target, self.rates) == target and now - self.held >= self.wait:
-            return self._climb(now, rate)
+            return self._climb(now, incoming)
         return self.target
 
-    def _climb(self, now: float, rate: float) -> int:
+    def _jump(self, now: float, rate: float, incoming: float) -> int:
+        """Frames get lost, so the right rate is known and nothing has to be tried out."""
+        before, fit = self.target, self._fit(incoming)
+        if fit and fit <= before:
+            return before
+        self._go(fit, now, before)
+        self.told, self.had = True, rate
+        return fit
+
+    def _climb(self, now: float, incoming: float, skips: bool = False) -> int:
         """A game that waits for the screen cannot show how fast it could be. Only a faster screen can tell."""
-        self.had = rate
-        higher = min((item for item in self.found if item >= (1 + self.step) * self.target), default=self.top)
+        self.had = incoming
+        higher = min((item for item in self.found if item >= max((1 + self.step) * self.target, 0.98 * incoming * skips)), default=self.top)
         return self._go(0 if higher >= self.top else higher, now, self.target)
 
     def state(self) -> tuple[str, str]:
@@ -191,10 +241,30 @@ class Matcher:
         return "Adjusting", text
 
 
+def _counter(writer: asyncio.StreamWriter) -> Path | None:
+    """Where Linux counts the wake-ups of gamescope's thread that waits for finished frames."""
+    try:
+        peer = writer.get_extra_info("socket").getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        for name in Path(f"/proc/{struct.unpack('3i', peer)[0]}/task").glob("*/comm"):
+            if name.read_text().strip() == "gamescope_img":
+                return name.with_name("status")
+    except OSError:
+        pass
+    return None
+
+
+def _handed_in(counter: Path) -> int | None:
+    try:
+        return int(counter.read_text().partition("\nvoluntary_ctxt_switches:")[2].split()[0])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 async def follow(appid: str, matcher: Matcher, runtime: Path | None = None) -> None:
     """Keep the screen fitted to the game until this is cancelled. Then the screen gets its normal refresh rate back."""
-    asked, told = 0, 0.0
+    asked, told, looked = 0, 0.0, 0.0
     reader, writer = await fps.connect(runtime)
+    counter = await asyncio.to_thread(_counter, writer)
     try:
         ask = fps.request_stats(appid)
         writer.write(ask)
@@ -209,6 +279,10 @@ async def follow(appid: str, matcher: Matcher, runtime: Path | None = None) -> N
             writer.write(ask)
             matcher.add(event)
             now = time.monotonic()
+            if counter and now - looked >= COUNT:
+                looked, total = now, _handed_in(counter)
+                if total is not None:
+                    matcher.count(now, total)
             target = matcher.decide(now)
             if target != asked or target and now - told > REPEAT:
                 asked, told = target, now

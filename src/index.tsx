@@ -747,7 +747,7 @@ function Content() {
             <PanelSectionRow>
               <ToggleField
                 label="Console Smoothness"
-                description="Your screen's refresh rate follows the game's FPS, so every frame stays equally long. No FPS limit. Works at once, also with generated frames. V-Sync on in the game's menu makes it smoothest. Leave Steam's Frame Limit off."
+                description="Your screen's refresh rate follows the game's FPS, so every frame stays equally long. No FPS limit. Works at once, also with generated frames. Without frame generation, V-Sync on in the game's menu makes it smoothest. Leave Steam's Frame Limit off."
                 checked={!!game.pace}
                 onChange={(value) => act(setPace(game.appid, value))}
               />

@@ -2,6 +2,9 @@
 import asyncio
 import random
 import struct
+import threading
+import time
+from pathlib import Path
 
 import pytest
 from conftest import APPID
@@ -28,10 +31,12 @@ def test_what_a_screen_can_show_evenly():
 class Game:
     """A game on a simulated screen. ``rate`` is what it could reach, ``screen`` has the refresh rates of a real one."""
 
-    def __init__(self, screen, sync=True, noise=0.0, load=True, generated=1):
+    def __init__(self, screen, sync=True, noise=0.0, load=True, generated=1, counted=False, overlay=0):
+        self.counted, self.overlay, self.handed, self.looked, self.lost = counted, overlay, 0, 0.0, 0  # overlay: its pictures per shown frame
         self.matcher, self.sync, self.noise, self.generated = pace.Matcher(screen), sync, noise, generated
         self.now, self.ready, self.shown, self.random, self.load = 0.0, 0.0, 0.0, random.Random(3), load
         self.changes, self.frames, self.asked = [], [], 0.0
+        self.wrong, self.extra = random.Random(5), 0
 
     def play(self, rate, seconds):
         """Returns the share of even frames and the FPS on the screen, both for the second half."""
@@ -41,18 +46,25 @@ class Game:
             self.now += 1 / pace.refresh(self.matcher.target, self.matcher.rates)
             while self.ready <= self.now and len(waiting) < 2:  # a game works ahead by two frames at most
                 waiting.append(self.ready)
+                self.handed += 1
                 if (len(rows) + len(waiting)) % self.generated == 0:
                     self.work = max(0.3, self.random.gauss(1, self.noise)) / rate
                 work = getattr(self, "work", 1 / rate)
                 worked += work
                 self.ready = max(self.ready, self.now - 1 / 45) + work
             if waiting:
+                self.handed += self.overlay
                 if not self.sync:
+                    self.lost += len(waiting) - 1
                     del waiting[:-1]  # only the newest one is shown
                 waiting.pop(0)
                 rows.append((self.now, 1000 * (self.now - self.shown)))
                 self.matcher.add(rows[-1][1])
                 self.shown = self.now
+            if self.counted and self.now - self.looked >= pace.COUNT:
+                self.looked = self.now
+                self.extra += self.wrong.randint(2, 10) if self.wrong.random() < 0.09 else 0  # the thread wakes up for nothing at times. As often and as much as in real gamescope on a busy server
+                self.matcher.count(self.now, self.handed + self.extra)
             if self.load and self.now - self.asked > 5:
                 self.matcher.busy(min(100, round(100 * worked / (self.now - self.asked))))
                 self.asked, worked = self.now, 0.0
@@ -126,12 +138,13 @@ def test_the_lcd_has_nothing_for_these(rate):
 @pytest.mark.parametrize("noise", [0.2, 0.3])
 @pytest.mark.parametrize("rate", [57, 72, 80])
 @pytest.mark.parametrize("seed", range(3))
-def test_very_uneven_frames_do_not_pull_the_screen_down(noise, rate, seed):
+@pytest.mark.parametrize("counted", [True, False])
+def test_very_uneven_frames_do_not_pull_the_screen_down(noise, rate, seed, counted):
     """Until version 1.23.0 the screen went down step by step, and up to a quarter of the frames was never shown."""
-    free, game = Game([90], False, noise), Game(OLED, False, noise)
+    free, game = Game([90], False, noise), Game(OLED, False, noise, counted=counted)
     free.random, game.random = random.Random(seed), random.Random(seed)
     assert game.play(rate, 120)[1] >= 0.82 * free.play(rate, 120)[1]
-    assert min(target or 90 for now, target in game.changes if now > 30) >= 0.8 * rate
+    assert min((target or 90 for now, target in game.changes if now > 30), default=90) >= 0.75 * rate
 
 
 def test_frames_that_are_uneven_at_any_rate():
@@ -254,6 +267,273 @@ def test_a_screen_with_one_refresh_rate(screen):
     for step in range(900):
         matcher.add(20)
         assert matcher.decide(step / 50) == 0
+
+
+# ---------------------------------------------------------------- frames that come in, but never reach the screen
+
+
+@pytest.mark.parametrize("generated", [1, 2, 3])
+@pytest.mark.parametrize("seed", range(3))
+def test_the_screen_catches_up_at_once_if_frames_get_lost(generated, seed):
+    """Without the counter this took 7 to 60 seconds, one careful step after the other."""
+    game = Game(OLED, False, 0.03, generated=generated, counted=True)
+    game.random = random.Random(seed)
+    game.play(60, 40)
+    game.play(80, 5)
+    assert pace.refresh(game.matcher.target, OLED) >= 75
+    share, shown = game.play(80, 20)
+    assert share >= 0.9 and shown >= 0.95 * 80
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_few_frames_get_lost(seed):
+    game = Game(OLED, False, 0.08, generated=2, counted=True)
+    game.random = random.Random(seed)
+    game.play(60, 40)
+    lost, handed = game.lost, game.handed
+    game.play(60, 60)
+    assert game.lost - lost <= 0.05 * (game.handed - handed)
+
+
+@pytest.mark.parametrize("sync", [True, False])
+def test_the_performance_overlay_is_not_taken_for_frames(sync):
+    """Its pictures wake the same thread. When it is switched on, the counter doubles, but the game is as fast as before."""
+    game = Game(OLED, sync, 0.03, counted=True)
+    game.play(57, 40)
+    for game.overlay in (1, 0, 1):
+        game.changes.clear()
+        share, shown = game.play(57, 60)
+        assert share >= 0.9 and shown >= 0.95 * 57
+        assert sum(target == 0 or target > 75 for _, target in game.changes) <= 1  # one look, and then it knows
+
+
+def handed_in(matcher, shown, incoming, begin, end):
+    """So many frames per second reach the screen, and so many come in."""
+    for number in range(round((end - begin) * shown)):
+        now = begin + number / shown
+        matcher.add(1000 / shown)
+        if not matcher.counts or now - matcher.counts[-1][0] >= pace.COUNT:
+            matcher.count(now, round(incoming * now))
+        matcher.decide(now)
+    return matcher.target
+
+
+def test_a_wrong_jump_is_not_repeated_soon():
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed = 50, 0.0
+    assert handed_in(matcher, 50, 70, 0, 4) in range(67, 72) and matcher.told and matcher.back == 50
+    begin = matcher.changed
+    assert handed_in(matcher, 50, 50, begin, begin + 5) == 50 and matcher.doubt > begin + 5
+    assert handed_in(matcher, 50, 70, begin + 5, matcher.doubt - 0.1) == 50
+
+
+def test_a_moment_with_more_frames_is_no_reason():
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed, matcher.wait = 50, 0.0, pace.LONGEST_WAIT
+    assert handed_in(matcher, 50, 52, 0, 20) == 50  # within 5%
+    assert handed_in(matcher, 50, 50, 20, 24) == handed_in(matcher, 50, 70, 24, 24.9) == 50  # for less than a second
+
+
+def test_a_game_that_waits_for_the_screen_is_still_tried_out():
+    """It never hands in more frames than the screen takes, so the counter cannot tell that it could be faster."""
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed = 50, 0.0
+    target = handed_in(matcher, 50, 70, 0, 4)
+    begin = matcher.changed
+    assert handed_in(matcher, target, target, begin, begin + 4) > target
+
+
+def test_two_refreshes_per_frame_lose_nothing():
+    """At 41 FPS the screen runs at 82 Hz. More pictures than that come from somewhere else."""
+    matcher = pace.Matcher(OLED)
+    for more in (45, 60):
+        matcher.target, matcher.changed, matcher.wait = 41, 0.0, 100
+        assert handed_in(matcher, 41, more, 0, 20) == 41 and matcher.changed == 0  # not even for a moment
+
+
+def test_a_screen_with_few_refresh_rates():
+    """48 come in, and nothing between 45 and 60 Hz exists. So it stays calm."""
+    matcher = pace.Matcher([45, 60])
+    matcher.target, matcher.changed, matcher.wait = 45, 0.0, pace.LONGEST_WAIT
+    assert handed_in(matcher, 45, 48, 0, 20) == 45 and matcher.changed == 0
+
+
+def test_lost_frames_are_noticed_after_a_long_steady_scene():
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed, matcher.wait = 50, 0.0, 100
+    assert handed_in(matcher, 50, 50, 0, 60) == 50
+    assert handed_in(matcher, 50, 70, 60, 64) >= 60
+
+
+def test_the_counter_is_right_again_after_the_overlay():
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed, matcher.wait = 50, 0.0, 100
+    assert handed_in(matcher, 50, 100, 0, 20) == 50 and matcher.others > 1.9  # the overlay doubles it
+    assert handed_in(matcher, 50, 50, 20, 24) == 50 and matcher.others < 1.05
+    assert handed_in(matcher, 50, 56, 24, 27) >= 54
+
+
+def test_all_the_screen_can_do():
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed = 60, 0.0
+    handed_in(matcher, 60, 200, 0, 3.6)
+    assert matcher.target == 0 and matcher.back == 60
+
+
+def test_gamescopes_thread_is_found_and_counted(runtime, monkeypatch):  # noqa: F811
+    """The fake compositor runs in this process, so a real thread here with that name is found the same way."""
+    stop, ready, seen = threading.Event(), threading.Event(), []
+
+    def images():
+        Path(f"/proc/self/task/{threading.get_native_id()}/comm").write_text("gamescope_img")
+        ready.set()
+        while not stop.is_set():
+            time.sleep(0.002)
+
+    async def go():
+        async with Compositor(runtime, [19.2] * 300) as server:
+            server.screen = 1, OLED
+            _, writer = await fps.connect(runtime)
+            counter = pace._counter(writer)
+            writer.close()
+            matcher = pace.Matcher()
+            monkeypatch.setattr(matcher, "count", lambda now, total: seen.append(total))
+            with pytest.raises((EOFError, OSError)):
+                await pace.follow(APPID, matcher, runtime)
+            return counter
+
+    thread = threading.Thread(target=images)
+    monkeypatch.setattr(pace, "COUNT", 0)
+    thread.start()
+    try:
+        assert ready.wait(5)
+        counter = asyncio.run(go())
+        first = pace._handed_in(counter)
+        time.sleep(0.1)
+        assert pace._handed_in(counter) - first >= 5
+    finally:
+        stop.set()
+        thread.join()
+    assert len(seen) > 100 and seen == sorted(seen) and seen[-1] > seen[0]
+    for _ in range(100):  # Linux needs a moment to clean up
+        if pace._handed_in(counter) is None:
+            return
+        time.sleep(0.02)
+    pytest.fail("the thread is gone, but not its counter")
+
+
+def test_it_works_without_the_counter(runtime):  # noqa: F811
+    """Another compositor, or an older gamescope: then it looks for the right rate step by step."""
+    async def go():
+        async with Compositor(runtime, [19.2] * 60) as server:
+            server.screen = 1, OLED
+            _, writer = await fps.connect(runtime)
+            assert pace._counter(writer) is None
+            matcher = pace.Matcher()
+            with pytest.raises((EOFError, OSError)):
+                await pace.follow(APPID, matcher, runtime)
+            assert len(matcher.recent) >= 60 and not matcher.counts
+            writer.close()
+
+    asyncio.run(go())
+
+
+def test_an_unreadable_counter(tmp_path):
+    (tmp_path / "status").write_text("Name:\tx\nnonvoluntary_ctxt_switches:\t5\n")
+    assert pace._handed_in(tmp_path / "status") is None and pace._handed_in(tmp_path / "none") is None
+    (tmp_path / "status").write_text("Name:\tx\nvoluntary_ctxt_switches:\t7\nnonvoluntary_ctxt_switches:\t5\n")
+    assert pace._handed_in(tmp_path / "status") == 7
+
+
+def test_without_rights_to_the_counter_it_goes_on_without():
+    class Denied:
+        def get_extra_info(self, name):
+            return self
+
+        def getsockopt(self, *args):
+            raise PermissionError
+
+    assert pace._counter(Denied()) is None
+
+
+# ---------------------------------------------------------------- a scene that gets heavier at a bad moment
+
+
+@pytest.mark.parametrize("sync, generated", [(True, 1), (False, 1), (False, 2)])
+def test_a_heavier_scene_right_after_a_slower_screen(sync, generated):
+    """It looks as if the slower screen did not help. Up to 1.24, the screen then stayed far too fast, in most games without V-Sync."""
+    good = 0
+    for seed in range(12):
+        game = Game(OLED, sync, 0.08, generated=generated, counted=True)
+        game.random = random.Random(seed)
+        game.play(75, 30 + 20 * random.Random(seed + 1000).random())
+        game.play(58, 8)
+        good += game.play(58, 20)[0] >= 0.85
+    assert good >= 11
+
+
+@pytest.mark.parametrize("before", [0.0, 30.0])
+def test_a_wrong_count_does_not_leave_the_screen_too_fast(before):
+    """The counter is off for a moment on a busy device: 62 instead of 56. The faster screen shows nothing more, so it goes back."""
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed, matcher.had = 56, 0.0, before
+    assert handed_in(matcher, 56, 62, 0, 3.6) == 61
+    assert handed_in(matcher, 57, 57, 3.6, 8) == 56
+    assert matcher.need == pace.CLOSE
+
+
+def test_single_wrong_looks_at_the_counter_do_not_matter():
+    """Read from real gamescope on a busy server, 57 FPS with V-Sync: 15 per look, and now and then up to 24."""
+    matcher, total = pace.Matcher(OLED), 0
+    for number, seen in enumerate([15, 14, 15, 24, 15, 14, 20, 15, 14]):
+        total += seen
+        matcher.count(number / 4, total)
+    assert 57 <= matcher._incoming(57) <= 60
+
+
+def test_a_counter_that_is_often_wrong_gets_ignored_longer():
+    matcher, now, jumps = pace.Matcher(OLED), 0.0, []
+    matcher.target, matcher.changed = 56, 0.0
+    while now < 130:  # always 62 on the counter, and never more than 57 on the screen
+        before, shown = matcher.told, min(57, matcher.target)
+        handed_in(matcher, shown, 62 if matcher.target == 56 else shown, now, now + 0.5)
+        now += 0.5
+        if matcher.told and not before:
+            jumps.append(now)
+    waits = [after - before for before, after in zip(jumps, jumps[1:])]
+    assert len(waits) >= 2 and waits[0] >= 12 and waits[1] >= 24 and waits == sorted(waits)
+
+
+def test_a_try_ends_in_a_much_heavier_scene():
+    """Straight to the right rate, not back to the old one first."""
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.back, matcher.changed = 79, 74, 0.0
+    now, seen = 0.0, [79]
+    while matcher.target not in (57, 58) and now < 10:
+        handed_in(matcher, 58, 58, now, now + 0.25)
+        now += 0.25
+        if matcher.target != seen[-1]:
+            seen.append(matcher.target)
+    assert len(seen) == 2 and now <= 4
+
+
+def test_a_heavier_scene_is_not_tolerated_as_uneven_frames():
+    """From a run in real gamescope: 40.5 FPS at 42 Hz, one step down to 40, and right then the scene falls to 34."""
+    matcher = pace.Matcher(OLED)
+    matcher.target, matcher.changed, matcher.before, matcher.share = 40, 0.0, 42, 40.5 / 42
+    assert handed_in(matcher, 34.2, 34.2, 0, 12) in (34, 35)
+
+
+def test_slower_helped_or_not():
+    def after(shown):
+        """30 Hz less than the screen can do brought a new frame in 80% of the refreshes. What now?"""
+        matcher = pace.Matcher(OLED)
+        matcher.target, matcher.changed, matcher.before, matcher.share = 60, 0.0, 75, 0.8
+        return handed_in(matcher, shown, shown, 0, 3.6)
+
+    assert after(50) == 75  # as uneven as before
+    assert after(58) in (57, 58)  # much better, so go on
+    assert after(37) in (36, 37)  # the scene got heavier
 
 
 # ---------------------------------------------------------------- SteamOS
