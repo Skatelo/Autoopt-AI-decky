@@ -7,7 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import ai_client, clarity, cores, detector, drivers, fps, menu, pace, patcher, prompt, screen, search, shortcuts
+from . import ai_client, clarity, cores, detector, drivers, fps, menu, native, pace, patcher, prompt, screen, search, shortcuts
 from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
@@ -93,7 +93,7 @@ class Engine:
         self._pacing: dict[str, tuple[asyncio.Task, pace.Matcher]] = {}  # the running game the screen follows
         self._pace_problem = ""
         self._seen: dict[str, list[str]] = {}  # frame generation in the running games, at every look
-        self._anr: dict[str, tuple[list[Path], list[int]]] = {}  # where ANR writes its logs, and the shown frames per real one it told
+        self._logs: dict[str, tuple[list[Path], list[Path], list[int]]] = {}  # where ANR and HelixSR write their logs, and the shown frames per real one they told
         self._drivers_checked = asyncio.Event()
         self._held = settings_dir / "clock_held"  # exists while the clock is raised, so that a crash cannot leave it so
         self._fitted = settings_dir / "screen_fitted"  # the same for the refresh rate
@@ -135,6 +135,7 @@ class Engine:
             await self._stop_measuring(appid)
         await self.release_clock()
         await self.release_screen()
+        await asyncio.to_thread(native.helper.close)
 
     @staticmethod
     def _detect() -> dict:
@@ -834,8 +835,8 @@ class Engine:
         for appid, (_, meter, _) in self._meters.items():
             if meter.frames:
                 self._seen.setdefault(appid, []).append(await asyncio.to_thread(detector.generator, appid))
-                if told := await self._anr_now(appid):
-                    self._anr[appid][1].append(told)
+                if told := (await self._told_now(appid))[1]:
+                    self._logs[appid][2].append(told)
             if meter.frames and (live := await asyncio.to_thread(detector.mako_live, self.home, appid)):
                 if self._live.setdefault(appid, live) != live:
                     self._live[appid] = {**live, "frame_gen": True, "multiplier": 0}  # changed while playing: no single number fits
@@ -851,7 +852,7 @@ class Engine:
             meter = drivers.SplitMeter()
             self._live.pop(appid, None)
             self._seen.pop(appid, None)
-            self._anr.pop(appid, None)
+            self._logs.pop(appid, None)
             task = asyncio.create_task(fps.measure(appid, meter, fps.MAX_SECONDS - done))
             self._meters[appid] = task, meter, phase
             self._mark_start(appid)
@@ -880,7 +881,7 @@ class Engine:
         record = self.store.games.setdefault(appid, {"appid": appid, "name": game.name if game else appid, "status": "new"})
         if seen := self._seen.pop(appid, []):  # most of the time counts, not one visit to the game's menu
             record["seen_framegen"] = max(set(seen), key=seen.count)
-        told = self._anr.pop(appid, ([], []))[1]
+        told = self._logs.pop(appid, ([], [], []))[2]
         record["anr"] = max(set(told), key=told.count) if told else 0
         if record.get("warmup"):  # a new driver builds its shaders again, so this session says nothing about the settings
             if meter.seconds >= fps.MIN_SECONDS:
@@ -897,17 +898,23 @@ class Engine:
                 record, f"{record['name']}: {new['before']['average']} → {new['after']['average']} FPS after optimizing"
             )
 
-    async def _anr_now(self, appid: str) -> int:
-        """Shown frames per real one, if Apex Neural Rendering is in this game and tells it. Otherwise 0."""
-        if appid not in self._anr:  # once per session, because it looks through the game's folder
+    async def _told_now(self, appid: str) -> tuple[str, int]:
+        """Who makes frames in this game, and the shown frames per real one, if it is a tool that tells it in its log. Otherwise 0."""
+        if appid not in self._logs:  # once per session, because it looks through the game's folder
             game = self.installed.get(appid)
             scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home) if game else detector.Scan()
-            self._anr[appid] = detector.anr_folders(scan), []
-        return await asyncio.to_thread(detector.anr_live, self._anr[appid][0])
+            self._logs[appid] = detector.anr_folders(scan), detector.helixsr_folders(scan), []
+        anr, helixsr, _ = self._logs[appid]
+        found = {
+            "Apex Neural Rendering": await asyncio.to_thread(detector.anr_live, anr),
+            "HelixSR": await asyncio.to_thread(detector.helixsr_live, helixsr),
+        }
+        name = max(found, key=found.get)
+        return name, found[name]
 
     @staticmethod
     def _told(record: dict) -> int:
-        """The same for the last session. Nothing if another tool adds frames on top, because ANR does not know about those."""
+        """The same for the last session. Nothing if another tool adds frames on top, because those do not know about it."""
         return 0 if clarity.adders(record.get("stack", [])) else record.get("anr", 0)
 
     @classmethod
@@ -1235,9 +1242,9 @@ class Engine:
             multiplier = 2  # switched on in this session
         stack = record.get("stack", [])
         tool = inside or " + ".join(item["name"] for item in clarity.generators(stack))
-        told = 0 if inside or clarity.adders(stack) else await self._anr_now(appid)
+        name, told = ("", 0) if inside or clarity.adders(stack) else await self._told_now(appid)
         if told > 1:
-            multiplier, tool = told, f"Apex Neural Rendering, {told}x"
+            multiplier, tool = told, f"{name}, {told}x"
         elif told:
             multiplier = 1
         speed = f"{meter.average:.0f} FPS" + (f", about {meter.average / multiplier:.0f} of them real" if multiplier > 1 else "") if meter.frames else ""

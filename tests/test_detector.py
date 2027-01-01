@@ -155,6 +155,42 @@ def test_generic_pc(tmp_path):
     assert (found["model"], found["refresh_hz"]) == ("generic", 120)
 
 
+def extended(base, *timings, tag=2, start=4):
+    """A screen with a second block of timings, as most fast ones have."""
+    block = bytearray(128)
+    block[0], block[2] = tag, start
+    for index, timing in enumerate(timings):
+        block[start + 18 * index:start + 18 * index + 8] = edid(*timing)[54:62]
+    return base + bytes(block)
+
+
+@pytest.mark.parametrize("data, hz", [
+    (extended(edid(2560, 1440, 60), (2560, 1440, 165)), 165),
+    (extended(edid(2560, 1440, 60), (2560, 1440, 120), (2560, 1440, 144)), 144),
+    (extended(edid(2560, 1440, 60), (2560, 1440, 165), start=41), 165),
+    (extended(edid(3840, 2160, 60), (1920, 1080, 120)), 60),  # a 4K TV: 120 Hz only for smaller pictures
+    (extended(edid(2560, 1440, 60), (2560, 1440, 165), tag=0x70), 60),  # another kind of block
+    (extended(edid(2560, 1440, 60), start=0), 60),
+    (extended(edid(2560, 1440, 60), (2560, 1440, 165))[:200], 60)])
+def test_fast_modes_in_the_second_block(data, hz):
+    assert detector.edid_refresh(data) == hz
+
+
+@pytest.mark.parametrize("flags, highest, hz", [(0, 165, 165), (2, 105, 360), (0, 48, 60)])
+def test_the_range_a_screen_names(flags, highest, hz):
+    data = bytearray(edid(2560, 1440, 60))
+    data[72:90] = bytes([0, 0, 0, 0xFD, flags, 48, highest] + [0] * 11)
+    assert detector.edid_refresh(bytes(data)) == hz
+
+
+@pytest.mark.parametrize("connector, mode, seen", [
+    ("card0-eDP-1", "1600x2560", "2560x1600"), ("card0-eDP-1", "1920x1080", "1920x1080"), ("card0-eDP-1", "", ""),
+    ("card0-DP-1", "1080x1920", "1080x1920")])
+def test_handhelds_with_a_sideways_panel(tmp_path, connector, mode, seen):
+    found = fake_sys(tmp_path, "83E1", [(connector, "connected", mode, edid(1600, 2560, 144))])
+    assert (found["model"], found["resolution"], found["refresh_hz"]) == ("generic", seen, 144)
+
+
 def test_running_game_is_found_by_steam_launch_argument(tmp_path):
     (tmp_path / "42").mkdir()
     (tmp_path / "42/cmdline").write_bytes(b"reaper\0SteamLaunch\0AppId=109\0--\0game")

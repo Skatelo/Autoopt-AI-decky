@@ -1,5 +1,7 @@
 node_modules/
 dist/
+bin/
+rust/target/
 out/
 __pycache__/
 .pytest_cache/

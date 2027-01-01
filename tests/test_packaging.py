@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 FROZEN = {
     "__future__", "asyncio", "base64", "certifi", "codecs", "collections", "dataclasses", "decky", "fcntl", "hashlib", "html",
     "ipaddress", "json", "logging", "math", "os", "pathlib", "re", "secrets", "shutil", "socket", "sqlite3", "ssl", "stat", "struct", "tempfile", "time", "urllib", "autoopt",
+    "select", "subprocess", "threading",  # asyncio itself needs these
 }
 
 
@@ -45,7 +46,7 @@ def test_zip_layout(tmp_path, monkeypatch):
 
     import package
 
-    for name in ("plugin.json", "package.json", "main.py", "LICENSE", "README.md", "dist/index.js", "py_modules/autoopt/engine.py"):
+    for name in ("plugin.json", "package.json", "main.py", "LICENSE", "README.md", "dist/index.js", "bin/autoopt-watch", "py_modules/autoopt/engine.py"):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text('{"version": "1.2.3"}')
@@ -55,4 +56,5 @@ def test_zip_layout(tmp_path, monkeypatch):
     names = zipfile.ZipFile(path).namelist()
     assert path.name == "autoopt-ai-v1.2.3.zip"
     assert "autoopt-ai/plugin.json" in names and "autoopt-ai/dist/index.js" in names
+    assert "autoopt-ai/bin/autoopt-watch" in names
     assert not any("keys.env" in name for name in names)

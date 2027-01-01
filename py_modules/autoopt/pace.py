@@ -88,6 +88,7 @@ class Matcher:
         self.doubt, self.pause = 0.0, FIRST_PAUSE  # until when the counter may not ask again, and how long after the next wrong one
         self.recent: deque[float] = deque(maxlen=200)
         self.changed = self.held = self.slow = None
+        self.follows = False  # the screen waits for each frame by itself (VRR)
 
     def add(self, ms: float) -> None:
         if ms > HITCH:
@@ -126,6 +127,11 @@ class Matcher:
         ordered = sorted(self.frames)
         return 1000 * len(ordered) / (sum(ordered[:-1]) + ordered[len(ordered) // 2])
 
+    def _off_beat(self) -> float:
+        """Share of the frames that stay for other times than one, two or more whole refreshes. Only VRR that is switched on can do that."""
+        refreshes = [ms * refresh(self.target, self.rates) / 1000 for ms in self.frames]
+        return sum(abs(count - round(count)) > 0.08 for count in refreshes) / len(refreshes)
+
     def _settled(self) -> bool:
         """Do the older and the newer half of the frames agree? If not, a scene is changing right now."""
         frames = list(self.frames)
@@ -157,8 +163,15 @@ class Matcher:
             self.frames.clear()
             self.counts.clear()
             return self.target
-        if len(self.rates) < 2 or sum(self.frames) < 1000:
+        if sum(self.frames) < 1000:
             return self.target
+        off = self._off_beat() if self.vrr else 0
+        if off > 0.25:
+            self.follows = True
+        elif self.follows and off < 0.05 and even(list(self.frames)) < EVEN:  # on the beat, but for one refresh or two: VRR was switched off
+            self.follows = False
+        if self.follows or len(self.rates) < 2:  # a slower screen would only hold the game back
+            return self._go(0, now) if self.target else 0
         rate, target = self._rate(), self.target or self.top
         full, incoming = sum(self.frames) >= 0.95 * WINDOW * 1000, self._incoming(rate)
         skips = self.target > 0 and refresh(target, self.rates) == target and incoming > FASTER * target and now >= self.doubt
@@ -228,7 +241,9 @@ class Matcher:
             return "Looking", "AutoOpt is fitting the screen to the game."
         share, rate = even(list(self.recent)), 1000 * len(self.recent) / sum(self.recent)
         numbers = f"{share:.0%} of the frames stay equally long."
-        if self.vrr and not self.rates:
+        if self.follows:
+            return "Working", f"{rate:.0f} FPS. This screen waits for each frame by itself (VRR), so AutoOpt leaves it alone. {numbers}"
+        if self.vrr and len(self.rates) < 2:
             return ("Working" if share >= EVEN else "Uneven here"), f"{numbers} This screen supports VRR. Keep that on in Steam's display settings, so that it follows the game by itself."
         if len(self.rates) < 2:
             return ("Working" if share >= EVEN else "Uneven here"), f"{numbers} This screen has one fixed refresh rate here, so it cannot follow the game. It is even when the game reaches that rate."

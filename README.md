@@ -43,7 +43,19 @@ There are at most 3 corrections per game, each with its own AI request, and the 
 2. In Decky, turn on **Settings > General > Developer mode**.
 3. Choose **Developer > Install Plugin from ZIP** and pick the file.
 
-> Tested with Decky Loader 4.0.0 and a synthetic Steam library, not yet on a physical Steam Deck. Start with one single-player game.
+> Tested with Decky Loader 4.0.0 and a synthetic Steam library, not yet on a physical Steam Deck or another SteamOS PC. Start with one single-player game.
+
+## Which devices
+
+Any PC with SteamOS and Decky Loader: Steam Deck, Steam Machine, other handhelds, and desktop or living-room PCs. Nothing is tied to the Deck: AutoOpt reads the processor, graphics card, memory and screen of the PC it runs on, and sets its goals by them.
+
+| Part | What is different |
+| --- | --- |
+| Graphics card | AMD, NVIDIA and Intel work. Only AMD's driver reports how busy the card is and how much video memory it has, so AutoOpt knows less on the others. |
+| Fast monitor | Its full refresh rate is found even if the screen lists it only in the second part of its data, as many 144 and 165 Hz monitors do. |
+| Handheld with a panel built in sideways | The resolution is read the way you see it. |
+| Screen with VRR | **Console Smoothness** sees that the screen already waits for each frame, and leaves it alone. |
+| Monitor or TV without VRR | SteamOS does not let plugins change its refresh rate, so **Console Smoothness** cannot fit it and says so. Everything else works. |
 
 ## Which games
 
@@ -120,7 +132,7 @@ Ghosting cannot be removed from a finished picture, but much of it has a cause t
 |---|---|---|
 | Built into the game | DLSS, FSR 1 to 4, XeSS, TSR and others, by the names in the game's settings | Prefers the quality modes, turns motion blur off with frame generation |
 | A newer version from Proton | `PROTON_FSR4_UPGRADE`, `PROTON_DLSS_UPGRADE`, `PROTON_XESS_UPGRADE` in the launch options | Keeps the game's upscaler on |
-| Takes the place of the game's DLSS or FSR | OptiScaler and whatever upscaler runs inside it, Apex Neural Rendering (ANR), FSR4 Injector, HelixSR, DLSS Enabler, dlssg-to-fsr3 | Keeps the game's upscaler or frame generation on, because the tool needs it |
+| Takes the place of the game's DLSS or FSR | OptiScaler and whatever upscaler runs inside it, Apex Neural Rendering (ANR), HelixSR and HelixSR Scaler, FSR4 Injector, DLSS Enabler, dlssg-to-fsr3 | Keeps the game's upscaler or frame generation on, because the tool needs it |
 | Adds frames or scales on top of the game | MAKO, LSFG-VK, MultiFrameGen, and other Vulkan layers in the home folder that call themselves a frame generator or upscaler | Turns the game's own frame generation off if the tool generates frames |
 | Anything else | You choose it: **Frame Generation** below the game, 2x to 6x | The same as for the row above, and real frames are counted with your number |
 
@@ -154,7 +166,9 @@ What it costs: XDA measured FSR 4 against FSR 3.1 on a Steam Deck (through OptiS
 
 **Together with MAKO.** While a game runs, MAKO 5.9 writes down what it is really doing, and AutoOpt reads that: which profile is in use (battery or charger), what you changed while playing, and whether it makes frames at all. If the graphics card has room left, AutoOpt names the next step from MAKO's own guide: MAKO FG Mode on Quality, then Camera Control; with LSFG, HDR Quality on Balanced if you play in HDR. With too few real frames it names Motion Boost, which looks smoother but softer. AutoOpt never changes MAKO's settings.
 
-Limits: AutoOpt cannot see ghosting, it only knows its usual causes. The game's own frame generation is assumed to be 2x unless you choose something else. FSR 4 and ANR need a graphics card that can run them; AutoOpt does not install ANR or OptiScaler. The newer upscaler was tested with simulated games and a simulated Steam client, not yet on a physical device. If the number of real frames is unknown (Adaptive or Partitioned mode, MAKO settings changed in the middle of a session, different profiles for battery and charger with an older MAKO or LSFG-VK, OptiScaler's or ANR's frame generation, two generators), the session is not judged until you choose the number.
+**Together with HelixSR.** HelixSR 3.4 upscales and makes its own frames, 2x to 6x, inside OptiScaler or by itself. AutoOpt recognizes both forms, keeps the game's DLSS and DLSS frame generation on, because HelixSR takes their place, and never edits `helixsr.ini` or `OptiScaler.ini`. While you play, it reads from HelixSR's log how many frames are added, so real frames are counted correctly at every multiplier. HelixSR writes that line every 600 real frames, so a change shows up after 10 to 20 seconds.
+
+Limits: AutoOpt cannot see ghosting, it only knows its usual causes. The game's own frame generation is assumed to be 2x unless you choose something else. FSR 4, ANR and HelixSR need a graphics card that can run them; AutoOpt does not install ANR, HelixSR or OptiScaler. HelixSR was checked with the files of its 3.4.1 package and with made-up log lines in its format, not in a running game. The newer upscaler was tested with simulated games and a simulated Steam client, not yet on a physical device. If the number of real frames is unknown (Adaptive or Partitioned mode, MAKO settings changed in the middle of a session, different profiles for battery and charger with an older MAKO or LSFG-VK, OptiScaler's or ANR's frame generation, two generators), the session is not judged until you choose the number.
 
 Sources: [MAKO FG guide](https://github.com/eugeniosegala/MAKO/blob/main/engine/docs/MAKO-FG.md), [XDA's FSR 4 measurements](https://www.xda-developers.com/hacked-fsr4-onto-my-steam-deck-before-valve-could-ship-it-officially/), [NVIDIA's guide for DLSS on Linux](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/gaming.html), [dxvk-nvapi's driver settings](https://github.com/jp7677/dxvk-nvapi/wiki/Passing-driver-settings), [Epic's questions and answers about TSR](https://dev.epicgames.com/documentation/unreal-engine/temporal-super-resolution-frequently-asked-questions-for-unreal-engine).
 
@@ -183,9 +197,9 @@ Sources: [OptiScaler's wiki](https://github.com/optiscaler/OptiScaler/wiki), [MA
 On a console, a game feels smooth because every frame stays on the screen equally long. At 52 FPS on a 90 Hz screen that is impossible: some frames stay for one refresh and others for two. Limiters solve this by slowing the game down to 45. **Console Smoothness changes the screen instead and sets no FPS limit.**
 
 1. **The refresh rate follows the FPS.** At 52 FPS the screen runs at 52 Hz. At 41 FPS it runs at 82 Hz, so every frame stays for two refreshes. When a scene gets heavier or lighter, AutoOpt goes along after a few seconds.
-2. **Generated frames count like real ones.** AutoOpt measures the frames that reach the screen. So it works with the frame generation of FSR, XeSS and DLSS, with Apex Neural Rendering (ANR), OptiScaler, LSFG-VK and MAKO, at any number of frames and with any upscaler, without setting anything.
+2. **Generated frames count like real ones.** AutoOpt measures the frames that reach the screen. So it works with the frame generation of FSR, XeSS and DLSS, with HelixSR, Apex Neural Rendering (ANR), OptiScaler, LSFG-VK and MAKO, at any number of frames and with any upscaler, without setting anything.
 3. **It works with the frame generator, not against it.** A frame generator times its frames itself. So AutoOpt sets no limit and forces no V-Sync when it knows that one is used. It only brings the screen to the speed at which the frames come in. Without V-Sync, more frames can be finished than the screen shows, and every lost one breaks the rhythm of real and generated frames. AutoOpt counts the finished frames too, notices that, and speeds the screen up within a few seconds. While Steam's performance overlay is open, that count is often not usable, and it takes longer.
-4. **It finds frame generation by itself.** It recognizes the threads that AMD's and Intel's libraries start while they generate frames, in the running game. LSFG-VK, MAKO, OptiScaler and NVIDIA's are found by their files and settings. ANR writes into its log how many frames it adds, and AutoOpt reads that, so real frames are counted correctly from 2x up, also if you change it while you play. Live Check names what it found.
+4. **It finds frame generation by itself.** It recognizes the threads that AMD's and Intel's libraries start while they generate frames, in the running game. LSFG-VK, MAKO, OptiScaler and NVIDIA's are found by their files and settings. ANR and HelixSR write into their logs how many frames they add, and AutoOpt reads that, so real frames are counted correctly from 2x up, also if you change it while you play. Live Check names what it found.
 5. **It stays calm.** A game that waits for the screen cannot show that it could be faster. So AutoOpt briefly tries a slightly faster rate: after 3 seconds, then less and less often, down to about once a minute. If the graphics card suddenly has less to do, it looks right away.
 6. **Steadier graphics.** The AI lowers first what causes sudden dips, and it searches the web for known fixes against uneven pacing and input lag in this game.
 
@@ -211,11 +225,11 @@ It works at once in a running game and ends with it. Without frame generation, s
 | LCD, 50, then 43 FPS | 70% | 94% | 45.5 | 45.9 |
 | OLED, 41, then 34 FPS | 69% | 84% | 37.0 | 37.2 |
 
-Each number is the average of 3 runs of about a minute. A frame counts as even if it stays on the screen within 15% as long as the frames around it. The generated frames came from the test game, not from FSR, XeSS, DLSS, ANR or LSFG-VK. Input lag was not measured for this version.
+Each number is the average of 3 runs of about a minute. A frame counts as even if it stays on the screen within 15% as long as the frames around it. The generated frames came from the test game, not from FSR, XeSS, DLSS, HelixSR, ANR or LSFG-VK. Input lag was not measured for this version.
 
 **Limits**
 
-- It needs Game Mode and a screen whose refresh rate SteamOS can change: the Steam Deck LCD (40 to 60 Hz) and OLED (45 to 90 Hz). Most external screens and many other handhelds have a fixed rate or VRR. With VRR, the screen follows the game by itself, so leave that on.
+- It needs Game Mode and a screen whose refresh rate SteamOS can change: the Steam Deck LCD (40 to 60 Hz) and OLED (45 to 90 Hz). Most external screens and many other handhelds have a fixed rate or VRR. With VRR, the screen follows the game by itself. AutoOpt notices that and does nothing, so leave VRR on.
 - Below 45 FPS on the OLED and 40 on the LCD, frames need two or more refreshes each. That is better than before, but not perfect. Frame generation that lifts the game above that helps.
 - No limit is set, but the screen stays just below the game's speed. In the tests, up to 3% fewer frames were shown with V-Sync on, and 7 to 10% fewer with frame generation and V-Sync off. After the game suddenly got faster, the screen caught up within 5 seconds in 8 of 9 test runs. The other one took 23.
 - It cannot remove stutter from loading or from building shaders.
@@ -223,7 +237,7 @@ Each number is the average of 3 runs of about a minute. A frame counts as even i
 
 Versions 1.20 to 1.22 set an FPS limit here. It goes away with the next start of the game after the update.
 
-Sources: [gamescope's protocol](https://github.com/ValveSoftware/gamescope/blob/master/protocol/gamescope-control.xml), [AMD's frame generation library](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), [Intel's](https://github.com/intel/xess), [DXVK's settings](https://github.com/doitsujin/dxvk/blob/master/dxvk.conf), [ANR](https://github.com/apex-compute/ANR).
+Sources: [gamescope's protocol](https://github.com/ValveSoftware/gamescope/blob/master/protocol/gamescope-control.xml), [AMD's frame generation library](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), [Intel's](https://github.com/intel/xess), [DXVK's settings](https://github.com/doitsujin/dxvk/blob/master/dxvk.conf), [ANR](https://github.com/apex-compute/ANR), [HelixSR](https://github.com/lonewolf0622/HelixSR).
 
 ## Hidden cores
 
@@ -309,7 +323,7 @@ These are each provider's everyday models, not the most expensive ones. If the l
 These are enforced in code, whatever the AI answers:
 
 - In launch options, only adds or removes the driver options listed above.
-- Never edits Steam files, `OptiScaler.ini`, `anr.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored.
+- Never edits Steam files, `OptiScaler.ini`, `helixsr.ini`, `anr.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored.
 - Never writes while the game or its Wine process is running. If one file fails, all files of that game are rolled back.
 - Never touches the install folder of a game with anti-cheat.
 - Never changes resolution, window mode, language, controls, audio or account settings.
@@ -338,16 +352,20 @@ These are enforced in code, whatever the AI answers:
 
 ## Development
 
-Needs Node.js 16.14+, pnpm 9 and Python 3.
+Needs Node.js 16.14+, pnpm 9, Python 3 and Rust.
 
 ```bash
 pnpm i && pnpm run build
+rustup target add x86_64-unknown-linux-musl
+pnpm run build:rust   # creates bin/autoopt-watch
 pnpm run package   # creates out/autoopt-ai-v<version>.zip
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest
 pnpm run test:ui
 pnpm run typecheck
 ```
+
+**Why Rust, and where.** While a game runs, AutoOpt looks through all processes every 5 seconds: is the game still open, and does it generate frames? In Python that took about 420 ms of processor time per minute of play on a PC with 410 processes, in pieces of up to 16 ms, during which the same Python could not time the frames. `autoopt-watch`, a 430 KB program in Rust without dependencies, needs about 190 ms, and Python is free after 0.2 ms. It only reads, and it ends with the plugin. Where it cannot run, for example on an ARM processor, Python does the same work, and the tests compare the answers of both. The code for each frame stays in Python: it takes 0.02 ms, so there is little to win.
 
 To publish a release, raise `version` in `package.json` and push to `main`. GitHub Actions tests and builds it, then creates the tag and the release with the ZIP. If a test fails, nothing is published.
 
@@ -356,6 +374,8 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `main.py` | Methods called by the UI |
 | `py_modules/autoopt/engine.py` | Triggers, queue and the optimization pipeline |
 | `py_modules/autoopt/detector.py` | Steam libraries, hardware, config files, plugin stack |
+| `rust/` | `autoopt-watch`: looks through the running processes |
+| `py_modules/autoopt/native.py` | Starts `autoopt-watch` and asks it |
 | `py_modules/autoopt/shortcuts.py` | Non-Steam games: Heroic, Lutris and plain `.exe` |
 | `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
 | `py_modules/autoopt/drivers.py` | Driver options and the graphics clock test |

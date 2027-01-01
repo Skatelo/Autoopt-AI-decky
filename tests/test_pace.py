@@ -269,6 +269,89 @@ def test_a_screen_with_one_refresh_rate(screen):
         assert matcher.decide(step / 50) == 0
 
 
+def vrr(rates, ms, seconds=12, matcher=None, start=0.0):
+    """Frames that stay exactly as long as the game needs for them, as VRR shows them."""
+    if not matcher:
+        matcher = pace.Matcher()
+        matcher.show(rates, True)
+    now, seen = start, set()
+    while now < start + seconds:
+        now += ms / 1000
+        matcher.add(ms)
+        seen.add(matcher.decide(now))
+    return matcher, seen
+
+
+@pytest.mark.parametrize("rates", [[], [144], list(range(48, 145))])
+def test_a_screen_with_vrr_is_left_alone(rates):
+    """Most gaming monitors and newer handhelds. Nothing to fit there, and a slower screen would hold the game back."""
+    matcher, seen = vrr(rates, 1000 / 91)
+    title, words = matcher.state()
+    assert seen == {0} and title == "Working" and "VRR" in words and "91 FPS" in words * bool(rates) + "91 FPS" * (not rates)
+
+
+def test_a_screen_that_could_do_vrr_but_has_it_off_is_fitted():
+    """Then each frame stays for whole refreshes, here for one or two of 144 per second."""
+    matcher, now = pace.Matcher(), 0.0
+    matcher.show(list(range(48, 145)), True)
+    seen = set()
+    for step in range(900):
+        ms = 1000 / 144 * (1 if step % 2 else 2)  # 96 FPS
+        now += ms / 1000
+        matcher.add(ms)
+        seen.add(matcher.decide(now))
+        if matcher.target:
+            break
+    assert not matcher.follows and 86 <= matcher.target <= 96
+
+
+@pytest.mark.parametrize("every, follows", [(10, False), (2, True)])
+def test_some_frames_between_the_refreshes(every, follows):
+    """One in ten is a late frame on a screen with VRR off. One in two is VRR, with a game that is sometimes on the beat."""
+    matcher, now, seen = pace.Matcher(), 0.0, set()
+    matcher.show(list(range(48, 145)), True)
+    for step in range(600):
+        ms = 1000 / 144 * (1.5 if step % every == 0 else 1 if step % 4 == 1 else 2)
+        now += ms / 1000
+        matcher.add(ms)
+        seen.add(matcher.decide(now))
+        if matcher.target:
+            break
+    assert matcher.follows is follows and (seen == {0}) is follows
+
+
+def test_vrr_switched_on_while_the_screen_is_fitted():
+    matcher = pace.Matcher()
+    matcher.show(list(range(48, 145)), True)
+    matcher._go(90, 0.0)
+    _, seen = vrr(None, 1000 / 77, matcher=matcher)
+    assert matcher.target == 0 and matcher.follows and seen == {90, 0}
+
+
+def test_vrr_switched_off_while_playing():
+    matcher, _ = vrr(list(range(48, 145)), 1000 / 91)
+    now = 12.0
+    for step in range(900):
+        ms = 1000 / 144 * (1 if step % 2 else 2)
+        now += ms / 1000
+        matcher.add(ms)
+        if matcher.decide(now):
+            break
+    assert not matcher.follows and matcher.target
+
+
+def test_a_steady_rate_near_the_beat_stays_followed():
+    matcher, _ = vrr(list(range(48, 145)), 1000 / 91)
+    _, seen = vrr(None, 1000 / 72, matcher=matcher, start=12.0)  # exactly two refreshes per frame
+    assert seen == {0} and matcher.follows
+
+
+def test_without_vrr_it_is_never_taken_for_one():
+    matcher = pace.Matcher(list(range(48, 145)))
+    vrr(None, 1000 / 91, matcher=matcher)
+    assert not matcher.follows and matcher.target
+
+
 # ---------------------------------------------------------------- frames that come in, but never reach the screen
 
 
@@ -420,6 +503,24 @@ def test_gamescopes_thread_is_found_and_counted(runtime, monkeypatch):  # noqa: 
             return
         time.sleep(0.02)
     pytest.fail("the thread is gone, but not its counter")
+
+
+def test_it_goes_on_when_the_counter_disappears(runtime, monkeypatch):  # noqa: F811
+    """Three good looks, then nothing readable any more. Every frame still gets handled."""
+    looks, seen, matcher = iter([10, 20, 30]), [], pace.Matcher()
+    monkeypatch.setattr(pace, "COUNT", 0)
+    monkeypatch.setattr(pace, "_counter", lambda writer: Path("gone"))
+    monkeypatch.setattr(pace, "_handed_in", lambda counter: next(looks, None))
+    monkeypatch.setattr(matcher, "count", lambda now, total: seen.append(total))
+
+    async def go():
+        async with Compositor(runtime, [19.2] * 60) as server:
+            server.screen = 1, OLED
+            with pytest.raises((EOFError, OSError)):
+                await pace.follow(APPID, matcher, runtime)
+
+    asyncio.run(go())
+    assert seen == [10, 20, 30] and len(matcher.recent) >= 60
 
 
 def test_it_works_without_the_counter(runtime):  # noqa: F811

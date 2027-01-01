@@ -67,7 +67,7 @@ def test_the_program_that_draws_the_counter(tmp_path):
     process(tmp_path, 10, "gamescope-wl")
     assert detector.fps_counter(tmp_path) == (True, set(), "")
     process(tmp_path, 11, "mangoapp", [f"MANGOHUD_CONFIGFILE={tmp_path}/conf"])
-    assert detector.fps_counter(tmp_path) == (True, {"11"}, "no_display\n")
+    assert detector.fps_counter(tmp_path) == (True, {"11"}, "no_display")
     (tmp_path / "conf").unlink()
     process(tmp_path, 12, "mangoapp")
     process(tmp_path, 13, "mangoapp", cmdline=b"")  # crashed, not cleaned up yet

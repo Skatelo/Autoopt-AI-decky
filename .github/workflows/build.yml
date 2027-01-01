@@ -25,6 +25,9 @@ jobs:
         with:
           python-version: "3.14" # same as Decky Loader 4
       - run: pip install -r requirements-dev.txt
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: pnpm run build:rust
+      - run: cargo clippy --release --locked --target x86_64-unknown-linux-musl --manifest-path rust/Cargo.toml -- -D warnings
       - run: python -B -m pytest -q
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck

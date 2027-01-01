@@ -11,6 +11,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import native
+
 MAX_CONFIG_BYTES = 1024 * 1024
 MAX_CONFIGS = 6
 MAX_WALK_ENTRIES = 60_000
@@ -126,8 +128,18 @@ def installed_games(root: Path) -> dict[str, Game]:
     return games
 
 
-def running_games(proc: Path = Path("/proc")) -> set[str]:
+_PROC = Path("/proc")
+
+
+def _ask(proc: Path, *question: str) -> str | None:
+    """The helper in Rust looks through the processes for much less processor time. None: it cannot, so Python has to."""
+    return native.helper.ask(*question) if proc == _PROC else None
+
+
+def running_games(proc: Path = _PROC) -> set[str]:
     """Steam starts every game through ``reaper SteamLaunch AppId=<id>``."""
+    if (told := _ask(proc, "games")) is not None:
+        return set(told.split())
     found = set()
     for entry in proc.iterdir():
         if entry.name.isdigit():
@@ -162,13 +174,17 @@ def game_environment(appid: str, proc: Path = Path("/proc")) -> set[str]:
     return found
 
 
-# Threads that AMD's and Intel's libraries start when frame generation is switched on, and end when it is off. Linux keeps 15 letters.
 _ANR_SILENT = 30  # seconds without news: it stopped
+_HELIXSR_SILENT = 60  # it writes every 600 real frames, which is 25 seconds at 24 FPS
+# Threads that AMD's and Intel's libraries start when frame generation is switched on, and end when it is off. Linux keeps 15 letters.
+# The helper in Rust has the same list.
 _GENERATORS = {"AMD FSR Interpo": "FSR", "AMD ML Interpol": "FSR", "XeSS-FG Present": "XeSS"}
 
 
-def generator(appid: str, proc: Path = Path("/proc")) -> str:
+def generator(appid: str, proc: Path = _PROC) -> str:
     """Who generates frames inside the running game right now: the game itself, or OptiScaler with the same libraries."""
+    if (told := _ask(proc, "generator", appid)) is not None:
+        return told
     for entry in proc.iterdir():
         if entry.name.isdigit() and {f"SteamAppId={appid}", f"SteamGameId={appid}"} & set(_environment(entry)):
             for thread in entry.glob("task/*/comm"):
@@ -177,8 +193,11 @@ def generator(appid: str, proc: Path = Path("/proc")) -> str:
     return ""
 
 
-def fps_counter(proc: Path = Path("/proc")) -> tuple[bool, set[str], str]:
+def fps_counter(proc: Path = _PROC) -> tuple[bool, set[str], str]:
     """Is this Game Mode, which processes draw SteamOS's FPS counter, and what Steam told them to draw."""
+    if (told := _ask(proc, "counter")) is not None:
+        mode, drawing, path = told.split("\t")
+        return mode == "1", set(drawing.split()), _read(Path(path)) if path else ""
     game_mode, processes, config = False, set(), ""
     for entry in proc.iterdir():
         if entry.name.isdigit():
@@ -190,10 +209,7 @@ def fps_counter(proc: Path = Path("/proc")) -> tuple[bool, set[str], str]:
             if name == "mangoapp" and _read_bytes(entry / "cmdline"):  # empty: it crashed and is only still listed
                 processes.add(entry.name)
                 path = next((item.partition("=")[2] for item in _environment(entry) if item.startswith("MANGOHUD_CONFIGFILE=")), "")
-                try:
-                    config = Path(path).read_text() if path else ""
-                except OSError:
-                    config = ""
+                config = _read(Path(path)) if path else ""
     return game_mode, processes, config
 
 
@@ -201,7 +217,7 @@ def is_running(appid: str, proc: Path = Path("/proc")) -> bool:
     return appid in running_games(proc)
 
 
-def wine_running(prefix: Path, proc: Path = Path("/proc")) -> bool:
+def wine_running(prefix: Path, proc: Path = _PROC) -> bool:
     """Is this Windows folder in use? Wine holds the registry in memory and overwrites the file when it exits."""
     try:
         info = prefix.stat()
@@ -209,6 +225,8 @@ def wine_running(prefix: Path, proc: Path = Path("/proc")) -> bool:
         return False
     # Every Wine server works in a folder named after the device and inode of its Windows folder.
     wanted = f"server-{info.st_dev:x}-{info.st_ino:x}"
+    if (told := _ask(proc, "wine", wanted)) is not None:
+        return told == "1"
     for entry in proc.iterdir():
         if entry.name.isdigit():
             try:
@@ -252,17 +270,21 @@ def _read(path: Path) -> str:
 
 
 def edid_refresh(edid: bytes) -> int:
-    """Highest vertical refresh rate advertised by an EDID base block, or 0."""
+    """Highest vertical refresh rate that a screen advertises in its EDID, or 0. Fast modes are often only in its extension blocks."""
     if len(edid) < 128 or edid[:8] != b"\x00\xff\xff\xff\xff\xff\xff\x00":
         return 0
-    best = 0
-    for offset in (54, 72, 90, 108):
+    best, own, offsets = 0, None, [54, 72, 90, 108]
+    for start in range(128, len(edid) - 127, 128):
+        if edid[start] == 2:  # CTA-861: where its detailed timings begin
+            offsets += range(start + edid[start + 2], start + 127 - 17, 18)
+    for offset in offsets:
         block = edid[offset : offset + 18]
         clock = int.from_bytes(block[0:2], "little") * 10_000
         if clock:
             width = block[2] + ((block[4] & 0xF0) << 4) + block[3] + ((block[4] & 0x0F) << 8)
             height = block[5] + ((block[7] & 0xF0) << 4) + block[6] + ((block[7] & 0x0F) << 8)
-            if width and height:
+            own = own or block[2:8]
+            if width and height and (offset < 128 or block[2:8] == own):  # a 4K TV with 60 Hz often lists 120 Hz for smaller pictures there
                 best = max(best, round(clock / (width * height)))
         elif block[3] == 0xFD:  # display range limits; flag bit 1 adds 255 to the maximum rate
             best = max(best, block[6] + (255 if block[4] & 0x02 else 0))
@@ -329,11 +351,15 @@ def detect_hardware(
             refresh = edid_refresh((connector / "edid").read_bytes())
         except OSError:
             refresh = 0
+        size = (_read(connector / "modes").splitlines() or [""])[0]
+        width, _, height = size.partition("x")
+        if is_internal and width.isdigit() and height.isdigit() and int(width) < int(height):
+            size = f"{height}x{width}"  # handhelds with a panel that is built in sideways; gamescope turns the picture
         displays.append(
             {
                 "connector": connector.name.split("-", 1)[1],
                 "internal": is_internal,
-                "resolution": (_read(connector / "modes").splitlines() or [""])[0],
+                "resolution": size,
                 "refresh_hz": internal if is_internal and internal else refresh or 60,
             }
         )
@@ -430,12 +456,13 @@ _FEATURES = (
 )
 # Files that tools put next to a game to take the place of its DLSS or FSR.
 _SWAP_FILES = re.compile(
-    r"^(anr\.ini|_?nvngx\.dll|helixsr\.dll|amdxcffx64\.dll|dlssg_to_fsr3.*\.dll|dlss-enabler.*\.dll)$", re.I
+    r"^(anr\.ini|_?nvngx\.dll|helixsr\.dll|helixsr-install\.json|amdxcffx64\.dll|dlssg_to_fsr3.*\.dll|dlss-enabler.*\.dll)$", re.I
 )
 # Names in OptiScaler.ini. A custom upscaler or frame generator is called there what it is called.
 _BACKENDS = {
     "ffx": "FSR 3/4", "fsr31": "FSR 3", "fsr22": "FSR 2", "fsr21": "FSR 2", "xess": "XeSS", "dlss": "DLSS",
     "nukems": "FSR 3 frame generation", "arturs": "DLSS Enabler", "combo": "FSR and DLSS Enabler",
+    "helixsr": "HelixSR", "helixsr-fg": "HelixSR frame generation",
 }
 _ANTICHEAT = re.compile(r"^(easyanticheat|eac_|eosac|battleye|beclient|beservice|start_protected_game|punkbuster)", re.I)
 
@@ -876,6 +903,40 @@ def anr_live(folders: list[Path]) -> int:
     return 1 if age > _ANR_SILENT or not real else max(1, round(1 + (ours + theirs) / real))
 
 
+def helixsr_folders(scan: Scan) -> list[Path]:
+    """Where HelixSR's frame generation writes its log: next to its DLL, inside HelixSR Scaler or beside the game's program."""
+    hosts = dict.fromkeys(folder for path in scan.optiscaler for folder in (path.parent, path.parent / "OptiScaler"))
+    inside = [folder / "dlssg" for host in hosts for folder in sorted(host.glob("custom/HelixSR*"))]
+    homes = dict.fromkeys(folder for path in scan.swaps if path.name.lower().startswith("helixsr") for folder in (path.parent, path.parent.parent))
+    return inside + [place for home in homes for place in (home / "helixsr-fg", home)]
+
+
+_HELIXSR_NEWS = re.compile(rb"^\[[\d:.]+\] (?:fg: HelixSR FG frame \d+: generated frame \d+ of (\d+) |(menu: real frames shown)|menu closed)", re.M)
+
+
+def helixsr_live(folders: list[Path]) -> int:
+    """Shown frames per real one, from HelixSR's own log. 1: it generates none right now. 0: it tells nothing.
+
+    It writes a line for the first three real frames and then for every 600th, for each of its frames: "generated frame 1 of 3".
+    """
+    newest, text = 0.0, b""
+    for folder in folders:
+        try:
+            with (folder / "helixsr_fg.log").open("rb") as file:
+                info = os.stat(file.fileno())
+                if info.st_mtime > newest:
+                    file.seek(max(0, info.st_size - 200_000))
+                    newest, text = info.st_mtime, file.read()
+        except OSError:
+            continue
+    if not newest:
+        return 0
+    shown, paused = 0, False
+    for news in _HELIXSR_NEWS.finditer(text):
+        shown, paused = int(news[1] or shown), bool(news[2])  # its frames can be switched off while its menu is open
+    return 1 if paused or time.time() - newest > _HELIXSR_SILENT else 1 + shown
+
+
 def _named(pattern: str, text: str) -> str:
     """The value of a shell variable, or an empty string."""
     found = re.search(rf"(?<!\w){pattern}=(?:'([^']*)'|\"([^\"$]*)\"|([^\s'\"$]+))", text)
@@ -953,7 +1014,8 @@ def _add_swaps(add, scan: Scan, options: str, game: Game) -> None:
     elif named("dlssg_to_fsr3"):
         add("dlssg-to-fsr3", "DLSS to FSR 3 frame generation", [(True, found)], True, True, False, "dlssg")
     elif named("helixsr"):
-        add("helixsr", "HelixSR", [(True, found)], True, False, True, settings={"swaps": True})
+        frames = any(folder.name == "helixsr-fg" and folder.is_dir() for folder in helixsr_folders(scan))
+        add("helixsr", "HelixSR", [(True, found)], True, frames, True, "dlssg" if frames else "", {"swaps": True})
     elif named("nvngx.dll", "_nvngx.dll"):
         add("nvngx", "DLSS replacement", [(True, found)], True, False, True, settings={"swaps": True})
     if named("amdxcffx64"):
@@ -996,8 +1058,9 @@ def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Sca
 
     source, uses = _optiscaler(scan.optiscaler)
     fgmod_launch = "fgmod" in options.lower()
+    helixsr = any(key.startswith("helixsr.") for path in scan.optiscaler if path.suffix.lower() == ".ini" for key in _ini(path))
     add(
-        "optiscaler", "OptiScaler",
+        "optiscaler", "HelixSR Scaler (OptiScaler)" if helixsr else "OptiScaler",
         [
             (scan.optiscaler, "OptiScaler files in game folder"),
             ((home / "fgmod/fgmod").exists(), "~/fgmod/fgmod"),
