@@ -196,6 +196,27 @@ def remove(current: str, added: list[str], bare: bool) -> str:
 # ---------------------------------------------------------------- clock
 
 
+async def run(tool: str, *arguments: str) -> str | None:
+    """The output of one of SteamOS's own tools, run for the user's session. None if it failed."""
+    env = {key: value for key, value in os.environ.items() if key != "LD_LIBRARY_PATH"}  # Decky's libraries are not the system's
+    runtime = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            tool, *arguments, env=env, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), 5)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.wait()
+        return None
+    return output.decode("utf-8", "replace") if process.returncode == 0 else None
+
+
 class Clock:
     """The graphics card's performance level, set through SteamOS's own service, which allows it without root."""
 
@@ -203,25 +224,7 @@ class Clock:
         self._tool = tool or shutil.which("steamosctl", path="/usr/bin:/usr/local/bin") or ""
 
     async def _run(self, *arguments: str) -> str | None:
-        if not self._tool:
-            return None
-        env = {key: value for key, value in os.environ.items() if key != "LD_LIBRARY_PATH"}  # Decky's libraries are not the system's
-        runtime = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-        env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus")
-        try:
-            process = await asyncio.create_subprocess_exec(
-                self._tool, *arguments, env=env, stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            )
-        except OSError:
-            return None
-        try:
-            output, _ = await asyncio.wait_for(process.communicate(), 5)
-        except asyncio.TimeoutError:
-            process.kill()
-            await process.wait()
-            return None
-        return output.decode("utf-8", "replace") if process.returncode == 0 else None
+        return await run(self._tool, *arguments) if self._tool else None
 
     async def level(self) -> str:
         """"auto", "high", "manual"... or "" if this device cannot tell."""

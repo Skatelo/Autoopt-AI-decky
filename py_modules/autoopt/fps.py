@@ -93,7 +93,7 @@ async def _connect(runtime: Path) -> tuple[asyncio.StreamReader, asyncio.StreamW
     raise Unavailable("FPS can only be measured in Game Mode")
 
 
-async def measure(appid: str, meter: Meter, limit: float = MAX_SECONDS, runtime: Path | None = None) -> None:
+async def measure(appid: str, meter: Meter, limit: float = MAX_SECONDS, runtime: Path | None = None, warmup: bool = True) -> None:
     """Fill ``meter`` until it holds ``limit`` seconds. Cancel it when the game closes."""
     reader, writer = await _connect(runtime or Path(f"/run/user/{os.getuid()}"))
     ask = _message(_CONTROL, _REQUEST_STATS, struct.pack("=I", int(appid)))
@@ -109,7 +109,7 @@ async def measure(appid: str, meter: Meter, limit: float = MAX_SECONDS, runtime:
             writer.write(ask)
             _, low, high = struct.unpack("=III", body)
             begin = begin or time.monotonic()
-            if time.monotonic() - begin >= WARMUP_SECONDS:
+            if not warmup or time.monotonic() - begin >= WARMUP_SECONDS:
                 meter.add((high << 32 | low) / 1e6)
     except (OSError, EOFError, struct.error) as error:  # gamescope restarted: keep what was measured
         if not meter.frames:

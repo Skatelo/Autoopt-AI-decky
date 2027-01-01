@@ -147,6 +147,14 @@ export const UPDATE_EVENT = "autoopt_update";
 export type PhoneState = "opening" | "waiting" | "testing" | "failed" | "done" | "closed";
 export const PHONE_EVENT = "autoopt_phone";
 
+/** The running game right now. Empty if none is running. */
+export interface Live {
+  name?: string;
+  fps?: string;
+  pace?: string;
+  text?: string;
+}
+
 export const getState = callable<[], PluginState>("get_state");
 export const setToggle = callable<[name: "auto_optimize" | "web_search" | "driver", value: boolean], PluginState>("set_toggle");
 export const saveKeys = callable<[form: KeyForm], Result>("save_keys");
@@ -167,5 +175,7 @@ export const menuStop = callable<[], void>("menu_stop");
 export const setFramegen = callable<[appid: string, multiplier: number], Result>("set_framegen");
 export const setArtifact = callable<[appid: string, kind: number], Result>("set_artifact");
 export const setPace = callable<[appid: string, on: boolean], Result>("set_pace");
+export const getLive = callable<[], Live>("live");
+export const checkCounter = callable<[], Result & { hidden?: boolean }>("counter");
 export const setUpgrade = callable<[appid: string, choice: number], Result>("set_upgrade");
 export const restore = callable<[appid: string], Result>("restore");

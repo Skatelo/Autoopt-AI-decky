@@ -61,3 +61,15 @@ def options(limit: int, screen: int, multiplier: int = 1) -> list[str]:
     dxvk = {"maxFrameLatency": QUEUE, **({"maxFrameRate": limit} if limited(limit, screen, multiplier) else {})}
     text = ";".join(f"{api}.{key}={value}" for key, value in dxvk.items() for api in ("dxgi", "d3d9"))
     return [f'DXVK_CONFIG="{text}"', f"VKD3D_SWAPCHAIN_LATENCY_FRAMES={QUEUE}"] + ([f"VKD3D_FRAME_RATE={limit}"] if limited(limit, screen, multiplier) else [])
+
+
+def live(real: Meter, limit: int, screen: int, multiplier: int = 1) -> tuple[str, str]:
+    """What the running game does with the limit right now: a word and the numbers behind it."""
+    share = on_time(real, limit)
+    if limited(limit, screen, multiplier) and real.average > 1.1 * limit:
+        return "Not working", f"The limit is {limit} real FPS, but the game runs faster."
+    if real.average < 0.9 * limit:
+        return "On, but too heavy here", f"The limit is {limit} real FPS, and the game does not reach it in this place. That is uneven. Lower graphics would help."
+    if share < ON_TIME:
+        return "On, but uneven here", f"The limit is {limit} real FPS, and only {share:.0%} of the frames came in time."
+    return "Working", f"The limit is {limit} real FPS, and {share:.0%} of the frames came in time."

@@ -76,6 +76,7 @@ It looks at a picture of the game, presses a few keys, and looks again, until th
 Switch on **Show FPS on Screen** at the top of the panel. It turns on the FPS counter that SteamOS already has (Performance Overlay Level 1, drawn by gamescope and MangoHud), so nothing is installed and no launch options are needed.
 
 - Steam remembers the setting. It is the same one as in the **Performance** tab of the Quick Access Menu, where levels 2 to 4 add graphics card, processor and power. A level you chose there is kept until you switch the counter off.
+- Steam only asks for the counter. A program of SteamOS (mangoapp) draws it, and that can crash or miss Steam's request. AutoOpt looks whether it runs, starts it again if not, and says so below the switch if that does not help.
 - It needs Game Mode. AutoOpt's own measuring works with or without the counter, and the AI does not see it in its pictures of the game.
 
 ## Graphics driver
@@ -185,6 +186,16 @@ On a console, a game feels smooth because every frame stays on the screen equall
 3. **A short queue.** At most 2 finished frames wait instead of the usual 3, so that the limit costs as little input lag as possible.
 
 After each play test, the game shows how many frames came in time.
+
+**See whether it works.** Open this panel over the running game. **Live Check** at the top shows the real FPS of the last 3 seconds, without needing the FPS counter, and one of these:
+
+| Live Check says | Meaning |
+|---|---|
+| Working | The game holds the limit, and at least 9 of 10 frames come in time. |
+| Not active yet | The game was started without the limit. Close it fully and start it again. AutoOpt reads this from the running game itself. |
+| Not working | The game runs faster than the limit, so it ignores it. |
+| On, but too heavy here / uneven here | The limit is there, but the game is too slow for it at this place. |
+| Paused | It cannot work with the current settings. The reason is next to it. |
 
 | Graphics interface | Launch options |
 |---|---|

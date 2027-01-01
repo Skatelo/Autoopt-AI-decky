@@ -146,6 +146,12 @@ class Plugin:
     async def set_pace(self, appid: str, on: bool) -> dict:
         return await self.engine.set_pace(str(appid), bool(on))
 
+    async def live(self) -> dict:
+        return await self.engine.live()
+
+    async def counter(self) -> dict:
+        return await self.engine.counter()
+
     async def set_upgrade(self, appid: str, choice: int) -> dict:
         return await self.engine.set_upgrade(str(appid), int(choice))
 

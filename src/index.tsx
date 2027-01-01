@@ -11,6 +11,7 @@ import {
   ToggleField,
   showModal,
   staticClasses,
+  useQuickAccessVisible,
 } from "@decky/ui";
 import { useCallback, useEffect, useState } from "react";
 import { FaMagic } from "react-icons/fa";
@@ -21,6 +22,7 @@ import {
   FpsSide,
   GameRecord,
   KeyForm,
+  Live,
   PHONE_EVENT,
   PluginState,
   Provider,
@@ -28,8 +30,10 @@ import {
   SearchProvider,
   Status,
   UPDATE_EVENT,
+  checkCounter,
   driverNews,
   forgetKey,
+  getLive,
   getState,
   menuStart,
   menuStop,
@@ -48,7 +52,7 @@ import { PhoneModal } from "./PhoneModal";
 import { PickGames } from "./PickGames";
 import { syncDrivers } from "./drivers";
 import { watchGames } from "./lifecycle";
-import { overlayShown, showOverlay } from "./overlay";
+import { overlayShown, renewOverlay, showOverlay } from "./overlay";
 
 const PROVIDERS: { data: Provider; label: string }[] = [
   { data: "gemini", label: "Gemini" },
@@ -453,11 +457,63 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
   );
 }
 
+/** The running game's real FPS, and whether the limit of Console Smoothness does its work. Needs no FPS counter. */
+function LiveCheck() {
+  const visible = useQuickAccessVisible();
+  const [live, setLive] = useState<Live>({});
+  useEffect(() => {
+    if (!visible) return;
+    let open = true;
+    (async () => {
+      while (open) {
+        try {
+          const now = await getLive();
+          if (open) setLive(now);
+        } catch (error) {
+          console.error("[AutoOpt AI]", error);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    })();
+    return () => {
+      open = false;
+    };
+  }, [visible]);
+  return (
+    <PanelSection title="Live Check">
+      <PanelSectionRow>
+        {live.name ? (
+          <Field focusable label={`${live.name}: ${live.fps}`} description={`Console Smoothness: ${live.pace}. ${live.text}`.trim()} />
+        ) : (
+          <Field focusable label="No game running" description="Start a game and open this menu over it. You then see its FPS here, and whether Console Smoothness works." />
+        )}
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
 /** Steam's own FPS counter. Steam keeps the setting, so it is read from there and not stored by the plugin. */
 function FpsOverlay() {
   const [shown, setShown] = useState(overlayShown);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState("");
+  /** Steam's "on" is only a setting. While a game runs (some versions draw it only then), see whether the counter is really drawn, and repair it once if not. */
+  const check = async () => {
+    try {
+      let result = await checkCounter();
+      if (result.hidden) {
+        await renewOverlay();
+        result = await checkCounter();
+      }
+      setProblem(result.ok ? "" : result.message);
+    } catch (error) {
+      console.error("[AutoOpt AI]", error);
+    }
+  };
+  useEffect(() => {
+    if (overlayShown() && runningAppId()) check();
+  }, []);
   useEffect(() => {
     const timer = setInterval(() => setShown(overlayShown()), 1000);
     return () => clearInterval(timer);
@@ -465,8 +521,11 @@ function FpsOverlay() {
   useEffect(() => setFailed(false), [shown]);
   const change = async (on: boolean) => {
     setBusy(true);
-    setFailed(!(await showOverlay(on)));
+    const done = await showOverlay(on);
+    setFailed(!done);
     setShown(overlayShown());
+    setProblem("");
+    if (on && done && runningAppId()) await check();
     setBusy(false);
   };
   return (
@@ -475,7 +534,7 @@ function FpsOverlay() {
       description={
         failed || shown === undefined
           ? "Steam did not allow this here. In Game Mode, use the Performance tab of this menu: Performance Overlay Level 1."
-          : "SteamOS's own FPS counter, shown while you play in Game Mode"
+          : (shown && problem) || "SteamOS's own FPS counter, shown while you play in Game Mode"
       }
       checked={!!shown}
       disabled={busy || shown === undefined}
@@ -567,6 +626,7 @@ function Content() {
 
   return (
     <>
+      <LiveCheck />
       <PanelSection>
         <PanelSectionRow>
           <ToggleField

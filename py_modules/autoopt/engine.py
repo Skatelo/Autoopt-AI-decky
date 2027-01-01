@@ -12,6 +12,8 @@ from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
 TICK_SECONDS = 5
+LIVE_SECONDS = 3  # of play behind one live reading in the panel
+COUNTER_SECONDS = 2  # the FPS counter's program must survive this long
 SETTLE_SECONDS = 4  # games and launchers may still be writing their config right after exit
 START_GRACE = 90
 RETRY_DELAYS = (300, 1800, 7200)
@@ -1255,6 +1257,62 @@ class Engine:
             text += " The rest stutters. If that stays after AutoOpt's corrections, try lower graphics, or Frame Limit in the Steam menu: even, but with more input lag."
         await self._set(appid, pace_text=text)
         return False
+
+    async def live(self) -> dict:
+        """The running game as it is now, for the panel. This is the proof that Console Smoothness works, or that it does not."""
+        running = await asyncio.to_thread(detector.running_games)
+        appid = next(iter(sorted(running & self.installed.keys())), "")
+        if not appid:
+            return {}
+        record, meter, problem = self.store.games.get(appid) or {"appid": appid}, fps.Meter(), ""
+        try:
+            await asyncio.wait_for(fps.measure(appid, meter, LIVE_SECONDS, warmup=False), LIVE_SECONDS + 2)
+        except fps.Unavailable as error:
+            problem = f"{error}."
+        except asyncio.TimeoutError:
+            problem = "The game shows no new picture at the moment."
+        multiplier = self._multiplier(record)
+        real = meter.real(multiplier)
+        speed = f"{meter.average:.0f} FPS" + (f", {real.average:.0f} of them real" if multiplier > 1 else "") if meter.frames else ""
+        title, text = await self._live_pace(appid, record, real, multiplier)
+        return {
+            "name": self.installed[appid].name, "fps": speed or "FPS unknown", "pace": title,
+            "text": " ".join(part for part in (text, "" if speed else problem) if part),
+        }
+
+    async def _live_pace(self, appid: str, record: dict, real: fps.Meter, multiplier: int) -> tuple[str, str]:
+        limit = record.get("pace_fps")
+        if not record.get("pace"):
+            return "Off", ""
+        if not limit:
+            return "Paused", record.get("pace_text", "")
+        if env := self._pace_env(record):
+            if not set(env) <= set((record.get("driver_set") or {}).get("added", [])):
+                return "Not active yet", f"The limit of {limit} FPS is not in Steam yet. Leave this menu open for a moment, then close the game fully and start it again."
+            started = await asyncio.to_thread(detector.game_environment, appid)
+            if started and not {item.replace('"', '') for item in env} <= started:
+                return "Not active yet", f"This game was started without the limit of {limit} FPS. Close it fully and start it again."
+        if not real.frames:
+            return "On", f"The game was started with the limit of {limit} real FPS." if env else ""
+        return pace.live(real, limit, self.hardware.get("refresh_hz") or 60, multiplier)
+
+    async def counter(self) -> dict:
+        """Steam says that its FPS counter is on. Is it really drawn? A program of its own does that, and it can crash."""
+        for attempt in range(2):
+            game_mode, before, _ = await asyncio.to_thread(detector.fps_counter)
+            if not game_mode:
+                return {"ok": False, "message": "SteamOS shows its FPS counter only in Game Mode."}
+            await asyncio.sleep(COUNTER_SECONDS)
+            _, after, config = await asyncio.to_thread(detector.fps_counter)
+            if before & after:
+                if re.search(r"^\s*no_display\s*(=\s*1\s*)?$", config, re.M):
+                    return {"ok": False, "hidden": True, "message": "Steam says the counter is on, but did not pass that on to the program that draws it. Restart the device. If it stays like this, update SteamOS and leave the Steam beta."}
+                return {"ok": True, "message": ""}
+            if attempt == 0:
+                self._log.warning("SteamOS's FPS counter is not running: starting it again")
+                for action in ("reset-failed", "restart"):
+                    await drivers.run("systemctl", "--user", action, "gamescope-mangoapp.service")
+        return {"ok": False, "message": "SteamOS's FPS counter (mangoapp) does not start or keeps crashing. Restart the device and update SteamOS. Until then, use Live Check above."}
 
     async def release_clock(self) -> None:
         """Back to automatic, unless someone else changed it in the meantime."""

@@ -139,6 +139,48 @@ def running_games(proc: Path = Path("/proc")) -> set[str]:
     return found
 
 
+def _read_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return b""
+
+
+def _environment(entry: Path) -> list[str]:
+    return _read_bytes(entry / "environ").decode("utf-8", "replace").split("\0")
+
+
+def game_environment(appid: str, proc: Path = Path("/proc")) -> set[str]:
+    """What the running game was really started with. Empty if that cannot be read."""
+    found: set[str] = set()
+    for entry in proc.iterdir():
+        if entry.name.isdigit():
+            variables = _environment(entry)
+            if f"SteamAppId={appid}" in variables or f"SteamGameId={appid}" in variables:
+                found.update(variables)
+    return found
+
+
+def fps_counter(proc: Path = Path("/proc")) -> tuple[bool, set[str], str]:
+    """Is this Game Mode, which processes draw SteamOS's FPS counter, and what Steam told them to draw."""
+    game_mode, processes, config = False, set(), ""
+    for entry in proc.iterdir():
+        if entry.name.isdigit():
+            try:
+                name = (entry / "comm").read_text().strip()
+            except OSError:
+                continue
+            game_mode |= name.startswith("gamescope")
+            if name == "mangoapp" and _read_bytes(entry / "cmdline"):  # empty: it crashed and is only still listed
+                processes.add(entry.name)
+                path = next((item.partition("=")[2] for item in _environment(entry) if item.startswith("MANGOHUD_CONFIGFILE=")), "")
+                try:
+                    config = Path(path).read_text() if path else ""
+                except OSError:
+                    config = ""
+    return game_mode, processes, config
+
+
 def is_running(appid: str, proc: Path = Path("/proc")) -> bool:
     return appid in running_games(proc)
 

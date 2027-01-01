@@ -53,3 +53,11 @@ export async function showOverlay(on: boolean): Promise<boolean> {
   for (let tries = 0; tries < 20 && overlayShown() !== on; tries++) await new Promise((resolve) => setTimeout(resolve, 100));
   return overlayShown() === on;
 }
+
+/** Steam may say "on" without having told the program that draws the counter. Off and on again makes it say so once more. */
+export async function renewOverlay(): Promise<void> {
+  const level = perfStore()?.msgSettingsGlobal?.perf_overlay_level || FPS_ONLY;
+  await showOverlay(false);
+  perfStore()?.SetPerfOverlayLevel(level);
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+}
