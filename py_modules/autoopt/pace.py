@@ -1,86 +1,228 @@
-"""Console Smoothness: every frame takes equally long, at a rate the game really holds.
+"""Console Smoothness: the screen follows the game, so every frame stays on it equally long. No FPS limit is set.
 
-Consoles feel smooth because a game is limited to a rate that fits the screen, and its graphics are set so that it holds
-that rate. Tools like framepacer bring the limit to Windows by hooking into the game. Under Proton that is not needed: the
-translation of DirectX to Vulkan (DXVK, VKD3D-Proton) has a limiter of its own, set by launch options.
+A game with 52 FPS on a 90 Hz screen looks uneven, because some frames stay for one refresh and others for two. Limiters
+solve that by slowing the game down to 45. Here the screen changes instead: gamescope, SteamOS's compositor, can switch the
+refresh rate of a running game and leave its FPS alone ("only_change_refresh_rate"). At 52 Hz, every frame stays for one
+refresh. At 40 FPS it picks 80 Hz by itself, so that every frame stays for two.
 
-A limit alone can add input lag, because finished frames wait in a queue. So the queue gets shorter too.
-DXVK_FRAME_RATE, which many guides name, is gone since Proton 11. The options here work in Proton 9 to 11.
-
-Measured with real Proton builds and a test game on a server, 45 FPS on a simulated 90 Hz screen:
-- Where DXVK can name the refresh for each frame (``detector.timed``), 96 % of the frames were even instead of 84 %. That needs V-Sync,
-  so it is switched on from outside. A queue of 1 then saved about 21 ms against 2.
-- Elsewhere V-Sync changed nothing, and a queue of 1 was no better than 2.
-- VKD3D-Proton with a queue of 1 fell from 45 to 30 FPS: processor and graphics card then take turns. So it always gets 2.
+What counts are the frames that reach the screen. Generated frames are among them, so this works the same with FSR, XeSS,
+LSFG-VK, MAKO or OptiScaler, and no number of generated frames has to be known.
 """
 from __future__ import annotations
 
-from .fps import MIN_SECONDS, Meter
+import asyncio
+import time
+from collections import deque
+from pathlib import Path
 
-LOWEST = 30
-QUEUE = 2  # frames. The default is 3. VKD3D-Proton left 2 because it slowed games down that have no time to spare; with a limit they have
-LAYERS = {"lsfg", "mako"}  # they add their frames after the limiter. OptiScaler and games do it before, so a limit would count those too
-SPARE = 80  # percent: how busy the graphics card may become with a higher limit
-ON_TIME = 0.9  # share of the frames for an even picture
+from . import fps
 
+LOWEST = 24  # below it, no refresh rate makes a game smooth
+WINDOW = 2.0  # seconds that decide
+SETTLE = 1.5  # seconds: gamescope waits 0.6 before it switches
+HITCH = 250  # ms: loading, not pacing
+EVEN = 0.9  # share of the frames for an even picture
+FIRST_WAIT, LONGEST_WAIT = 3.0, 48.0  # seconds between two looks whether the game could go faster
+STEP = 0.06  # a small one first, because most of the time the answer is no. Twice as much after every yes
+CLOSE, LOOSE = 0.97, 0.9  # share of the refreshes that must bring a new frame. Less if the frames come unevenly by themselves
+UNSURE = 4.0  # seconds to wait for a clear picture, while a scene changes
+LIGHTER = 12  # percent points less work for the graphics card: worth a look right away
+REPEAT = 10  # seconds: Steam sets the refresh rate too, for example when its menu opens
 
-def steps(screen: int, multiplier: int = 1) -> list[int]:
-    """Real FPS that the screen can show evenly, best first: each frame stays for the same number of refreshes."""
-    return [screen // part for part in range(multiplier, screen // LOWEST + 1, multiplier) if screen % part == 0]
+# For Direct3D 9 to 11 on top: V-Sync, so that the game moves in step with the screen, and one frame less in the queue.
+OPTIONS = ['DXVK_CONFIG="dxgi.syncInterval=1;d3d9.presentInterval=1;dxgi.maxFrameLatency=2;d3d9.maxFrameLatency=2"']
 
-
-def pick(real: Meter, screen: int, multiplier: int = 1) -> int:
-    """The highest rate that 9 of 10 frames reach already. 0: this screen has none. If all are too high, the graphics have to follow."""
-    found = steps(screen, multiplier)
-    return next((step for step in found if on_time(real, step) >= ON_TIME), found[-1] if found else 0)
-
-
-def start(before: Meter, screen: int, multiplier: int = 1, deck: bool = False) -> int:
-    """A limit to begin with, before any play test with these settings. 0: this screen has none."""
-    found = steps(screen, multiplier)
-    usual = next((step for step in found if step <= (45 if deck else 60)), found[-1] if found else 0)
-    return max(usual, pick(before, screen, multiplier)) if before.seconds >= MIN_SECONDS else usual
-
-
-def better(real: Meter, limit: int, screen: int, multiplier: int = 1) -> int:
-    """What the first play test makes of the limit from ``start``: lower if it stutters, higher if the graphics card has time left."""
-    if on_time(real, limit) < ON_TIME:
-        return pick(real, screen, multiplier)
-    if real.load is None:
-        return limit
-    return next(step for step in steps(screen, multiplier) if step <= limit or real.load * step <= SPARE * limit)
+_SET_REFRESH = 1  # gamescope_control.set_app_target_refresh_cycle
+_VRR = 4  # flag of a display
+_INTERNAL, _SWITCH, _ONLY_REFRESH = 1, 2, 4
 
 
-def on_time(real: Meter, limit: int) -> float:
-    """Share of the frames that were not late. 5 % are allowed, because the bins of the meter are 2 % wide."""
-    slowest = Meter()
-    slowest.add(1050 / limit)
-    return sum(count for key, count in real.bins.items() if key <= slowest.middle) / real.frames if real.frames else 0.0
+def targets(rates: list[int]) -> list[int]:
+    """Every FPS that one of the refresh rates can show evenly."""
+    return [rate for rate in range(LOWEST, max(rates, default=0) + 1) if any(hz % rate == 0 for hz in rates)]
 
 
-def limited(limit: int, screen: int, multiplier: int = 1) -> bool:
-    """Without generated frames, the screen's own rate needs no limit: the screen is one. Real frames in between always need it."""
-    return multiplier > 1 or limit < screen
+def refresh(target: int, rates: list[int]) -> int:
+    """What gamescope makes of a target: the highest rate that shows each frame equally often."""
+    return max((hz for hz in rates if target and hz % target == 0), default=max(rates, default=0))
 
 
-def options(limit: int, screen: int, multiplier: int = 1, timed: bool = False) -> list[str]:
-    dxvk = []
-    if multiplier == 1:  # frame generators ask for V-Sync off
-        dxvk += ["dxgi.syncInterval=1", "d3d9.presentInterval=1"]
-    queue = 1 if timed and multiplier == 1 and limit < screen else QUEUE
-    dxvk += [f"{api}.maxFrameLatency={queue}" for api in ("dxgi", "d3d9")]
-    if limited(limit, screen, multiplier):
-        dxvk += [f"{api}.maxFrameRate={limit}" for api in ("dxgi", "d3d9")]
-    return [f'DXVK_CONFIG="{";".join(dxvk)}"', f"VKD3D_SWAPCHAIN_LATENCY_FRAMES={QUEUE}"] + ([f"VKD3D_FRAME_RATE={limit}"] if limited(limit, screen, multiplier) else [])
+def even(frames: list[float]) -> float:
+    """Share of the frames that stayed about as long as the typical one."""
+    if not frames:
+        return 0.0
+    middle = sorted(frames)[len(frames) // 2]
+    return sum(abs(ms - middle) <= 0.15 * middle for ms in frames) / len(frames)
 
 
-def live(real: Meter, limit: int, screen: int, multiplier: int = 1) -> tuple[str, str]:
-    """What the running game does with the limit right now: a word and the numbers behind it."""
-    share = on_time(real, limit)
-    if limited(limit, screen, multiplier) and real.average > 1.1 * limit:
-        return "Not working", f"The limit is {limit} real FPS, but the game runs faster."
-    if real.average < 0.9 * limit:
-        return "On, but too heavy here", f"The limit is {limit} real FPS, and the game does not reach it in this place. That is uneven. Lower graphics would help."
-    if share < ON_TIME:
-        return "On, but uneven here", f"The limit is {limit} real FPS, and only {share:.0%} of the frames came in time."
-    return "Working", f"The limit is {limit} real FPS, and {share:.0%} of the frames came in time."
+class Matcher:
+    """Frames go in, the target for the screen comes out. 0: its normal refresh rate."""
+
+    def __init__(self, rates: list[int] | None = None):
+        self.show(rates or [])
+
+    def show(self, rates: list[int], vrr: bool = False) -> None:
+        """Another screen, or the first one."""
+        self.rates, self.vrr = sorted(rates), vrr
+        self.found, self.top = targets(self.rates), max(self.rates, default=0)
+        self.target, self.back = 0, 0  # back: where to return if a faster rate does not work out
+        self.wait, self.step = FIRST_WAIT, STEP
+        self.need, self.before = CLOSE, 0  # before: the target that looked a little too fast
+        self.load = self.tried = None  # how busy the graphics card is, and was when a faster rate did not work out
+        self.frames: deque[float] = deque()  # since the last change
+        self.recent: deque[float] = deque(maxlen=200)
+        self.changed = self.held = self.slow = None
+
+    def add(self, ms: float) -> None:
+        if ms > HITCH:
+            self.frames.clear()
+            return
+        self.frames.append(ms)
+        self.recent.append(ms)
+        while sum(self.frames) > WINDOW * 1000 + self.frames[0]:
+            self.frames.popleft()
+
+    def busy(self, percent: int | None) -> None:
+        if percent is not None:
+            self.load = percent if self.load is None else (self.load + percent) / 2
+
+    def _rate(self) -> float:
+        """Frames per second, but one hitch does not make a slow game."""
+        ordered = sorted(self.frames)
+        return 1000 * len(ordered) / (sum(ordered[:-1]) + ordered[len(ordered) // 2])
+
+    def _settled(self) -> bool:
+        """Do the older and the newer half of the frames agree? If not, a scene is changing right now."""
+        frames = list(self.frames)
+        half = len(frames) // 2
+        return abs(sum(frames[:half]) - sum(frames[-half:])) <= 0.04 * sum(frames[:half])
+
+    def _fit(self) -> int:
+        """The target for what the game does now. 0 if the normal refresh rate is right, or if no rate suits it."""
+        rate = self._rate()
+        if rate >= 0.97 * self.top:
+            return 0
+        near = min(self.found, key=lambda target: abs(target - rate), default=0)
+        if near and abs(near - rate) <= 0.03 * rate and refresh(near, self.rates) > near:
+            return near  # several refreshes per frame: nothing waits for the screen, so the closest one is best
+        # Just below it. Much lower would look as even in numbers, but without V-Sync the frames in between are skipped, and motion jumps.
+        below = max((target for target in self.found if target <= 0.99 * rate), default=0)
+        return below if below >= 0.9 * rate else 0
+
+    def _go(self, target: int, now: float, back: int = 0) -> int:
+        self.target, self.back = target, back
+        self.changed, self.held, self.before, self.slow = now, None, 0, None
+        self.frames.clear()
+        return target
+
+    def decide(self, now: float) -> int:
+        if self.changed is None:
+            self.changed = now
+        if now - self.changed < SETTLE:
+            self.frames.clear()
+            return self.target
+        if len(self.rates) < 2 or sum(self.frames) < 1000:
+            return self.target
+        rate, target = self._rate(), self.target or self.top
+        full = sum(self.frames) >= 0.95 * WINDOW * 1000
+        if self.back and rate < CLOSE * target:  # the faster screen did not work out
+            self.step, fit = STEP, self._fit()
+            if fit > 1.03 * self.back:  # but the game is faster than before
+                self.wait = FIRST_WAIT
+                return self._go(fit, now)
+            self.wait, self.tried = min(2 * self.wait, LONGEST_WAIT), self.load
+            return self._go(self.back, now)
+        if full and self.before and LOOSE * target <= rate < 0.98 * target:  # slower did not help, so the frames come unevenly by themselves
+            self.need = LOOSE
+            return self._go(self.before, now)
+        if rate < (self.need if full else LOOSE - 0.02) * target:  # the screen is too fast for the game
+            self.slow = self.slow or now
+            fit = self._fit() if full and (self._settled() or now - self.slow >= UNSURE) else self.target
+            if fit == self.target:
+                return fit
+            slightly, self.need = self.target if rate >= LOOSE * target else 0, CLOSE
+            self._go(fit, now)
+            self.before = slightly
+            return fit
+        self.slow = None
+        if not self.target or not full:
+            self.back = self.back if self.target else 0
+            return self.target
+        if self.back:
+            self.wait, self.step = FIRST_WAIT, 2 * self.step
+            return self._climb(now)
+        if rate > 1.03 * target:  # only possible where each frame has more than one refresh
+            return self._go(self._fit(), now)
+        self.held = self.held or now
+        if self.tried is not None and self.load <= self.tried - LIGHTER:
+            self.wait, self.tried = FIRST_WAIT, None
+        if refresh(target, self.rates) == target and now - self.held >= self.wait:
+            return self._climb(now)
+        return self.target
+
+    def _climb(self, now: float) -> int:
+        """A game that waits for the screen cannot show how fast it could be. Only a faster screen can tell."""
+        higher = min((item for item in self.found if item >= (1 + self.step) * self.target), default=self.top)
+        return self._go(0 if higher >= self.top else higher, now, self.target)
+
+    def state(self) -> tuple[str, str]:
+        """For the panel: a word and the numbers behind it."""
+        if not self.recent:
+            return "Looking", "AutoOpt is fitting the screen to the game."
+        share, rate = even(list(self.recent)), 1000 * len(self.recent) / sum(self.recent)
+        numbers = f"{share:.0%} of the frames stay equally long."
+        if self.vrr and not self.rates:
+            return ("Working" if share >= EVEN else "Uneven here"), f"{numbers} This screen supports VRR. Keep that on in Steam's display settings, so that it follows the game by itself."
+        if len(self.rates) < 2:
+            return ("Working" if share >= EVEN else "Uneven here"), f"{numbers} This screen has one fixed refresh rate here, so it cannot follow the game. It is even when the game reaches that rate."
+        hz = refresh(self.target, self.rates)
+        text = f"The screen runs at {hz} Hz for {rate:.0f} FPS, no FPS limit is set. {numbers}"
+        if share >= EVEN:
+            return "Working", text
+        if not self.target and rate < 0.97 * self.top:
+            return "Uneven here", f"{text} This screen has no refresh rate for that. Lower graphics would help."
+        return "Adjusting", text
+
+
+async def follow(appid: str, matcher: Matcher, runtime: Path | None = None) -> None:
+    """Keep the screen fitted to the game until this is cancelled. Then the screen gets its normal refresh rate back."""
+    asked, told = 0, 0.0
+    reader, writer = await fps.connect(runtime)
+    try:
+        ask = fps.request_stats(appid)
+        writer.write(ask)
+        while True:
+            event = await fps.read_event(reader)
+            if event is None:
+                continue
+            if isinstance(event, tuple):
+                matcher.show(event[1], bool(event[0] & _VRR))
+                asked, told = 0, 0.0
+                continue
+            writer.write(ask)
+            matcher.add(event)
+            now = time.monotonic()
+            target = matcher.decide(now)
+            if target != asked or target and now - told > REPEAT:
+                asked, told = target, now
+                writer.write(_target(target))
+    finally:
+        try:
+            writer.write(_target(0))
+            await asyncio.wait_for(writer.drain(), 1)
+        except (OSError, asyncio.TimeoutError):
+            pass
+        writer.close()
+
+
+async def release(runtime: Path | None = None) -> None:
+    """After a crash: the normal refresh rate again."""
+    _, writer = await fps.connect(runtime)
+    writer.write(_target(0))
+    await writer.drain()
+    writer.close()
+
+
+def _target(target: int) -> bytes:
+    """For the built-in screen and for an external one. Only one of them is in use."""
+    return b"".join(fps.control(_SET_REFRESH, target, screen | _SWITCH | _ONLY_REFRESH) for screen in (_INTERNAL, 0))

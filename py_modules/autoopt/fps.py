@@ -25,7 +25,7 @@ MAX_SECONDS = 1800  # per phase; more would not change the result
 _DISPLAY, _REGISTRY, _SYNC, _CONTROL = 1, 2, 3, 4
 _INTERFACE = b"gamescope_control"
 _VERSION = 6
-_REQUEST_STATS, _EVENT_STATS = 6, 3
+_REQUEST_STATS, _EVENT_STATS, _EVENT_DISPLAY = 6, 3, 1
 
 
 class Unavailable(Exception):
@@ -93,24 +93,56 @@ async def _connect(runtime: Path) -> tuple[asyncio.StreamReader, asyncio.StreamW
     raise Unavailable("FPS can only be measured in Game Mode")
 
 
+async def connect(runtime: Path | None = None) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    return await _connect(runtime or Path(f"/run/user/{os.getuid()}"))
+
+
+def control(opcode: int, *values: int) -> bytes:
+    """A request to gamescope_control. All its numbers are 32 bits wide."""
+    return _message(_CONTROL, opcode, struct.pack(f"={len(values)}I", *values))
+
+
+def request_stats(appid: str) -> bytes:
+    return control(_REQUEST_STATS, int(appid) & 0xFFFFFFFF)
+
+
+def _display(body: bytes) -> tuple[int, list[int]]:
+    """Flags of the screen, and the refresh rates gamescope may switch between. None: it has a fixed one."""
+    offset = 0
+    for _ in range(3):  # connector, maker, model
+        offset += 4 + (struct.unpack_from("=I", body, offset)[0] + 3 & ~3)
+    flags, size = struct.unpack_from("=II", body, offset)
+    return flags, list(struct.unpack_from(f"={size // 4}I", body, offset + 8))
+
+
+async def read_event(reader: asyncio.StreamReader) -> float | tuple[int, list[int]] | None:
+    """How long the last frame stayed on the screen in ms, or what screen this is. None: something else."""
+    target, opcode, body = await _read(reader)
+    if target == _DISPLAY and opcode == 0:
+        raise ConnectionError("gamescope refused the request")
+    if target != _CONTROL or opcode not in (_EVENT_STATS, _EVENT_DISPLAY):
+        return None
+    if opcode == _EVENT_DISPLAY:
+        return _display(body)
+    _, low, high = struct.unpack("=III", body)
+    return (high << 32 | low) / 1e6
+
+
 async def measure(appid: str, meter: Meter, limit: float = MAX_SECONDS, runtime: Path | None = None, warmup: bool = True) -> None:
     """Fill ``meter`` until it holds ``limit`` seconds. Cancel it when the game closes."""
-    reader, writer = await _connect(runtime or Path(f"/run/user/{os.getuid()}"))
-    ask = _message(_CONTROL, _REQUEST_STATS, struct.pack("=I", int(appid)))
+    reader, writer = await connect(runtime)
+    ask = request_stats(appid)
     begin = None
     try:
         writer.write(ask)
         while meter.seconds < limit:
-            target, opcode, body = await _read(reader)
-            if target == _DISPLAY and opcode == 0:
-                raise ConnectionError("gamescope refused the request")
-            if target != _CONTROL or opcode != _EVENT_STATS:
+            frame = await read_event(reader)
+            if not isinstance(frame, float):
                 continue
             writer.write(ask)
-            _, low, high = struct.unpack("=III", body)
             begin = begin or time.monotonic()
             if not warmup or time.monotonic() - begin >= WARMUP_SECONDS:
-                meter.add((high << 32 | low) / 1e6)
+                meter.add(frame)
     except (OSError, EOFError, struct.error) as error:  # gamescope restarted: keep what was measured
         if not meter.frames:
             raise Unavailable("SteamOS stopped reporting FPS") from error

@@ -201,7 +201,6 @@ function GameCard({ game, usable, measuring, problem }: { game: GameRecord; usab
           </div>
         ))}
         {game.clock && <div style={small}>{game.clock.text}</div>}
-        {game.pace_text && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.pace_text}</div>}
         {game.upgrade?.text && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.upgrade.text}</div>}
         {game.driver_test && <div style={{ color: "#66c0f4", fontSize: 12 }}>{game.driver_test}</div>}
         <Fps fps={game.fps} measuring={measuring} problem={problem} />
@@ -457,7 +456,7 @@ function KeySettings({ state, refresh }: { state: PluginState; refresh: () => Pr
   );
 }
 
-/** The running game's real FPS, and whether the limit of Console Smoothness does its work. Needs no FPS counter. */
+/** The running game's real FPS, and whether the screen follows them with Console Smoothness. Needs no FPS counter. */
 function LiveCheck() {
   const visible = useQuickAccessVisible();
   const [live, setLive] = useState<Live>({});
@@ -745,16 +744,14 @@ function Content() {
                 />
               </PanelSectionRow>
             )}
-            {game.status !== "new" && (settings.driver || game.pace) && (
-              <PanelSectionRow>
-                <ToggleField
-                  label="Console Smoothness"
-                  description="Works from the next start of the game. Limits the FPS to a rate your screen shows evenly, with V-Sync and a short queue against input lag. In Direct3D 12 games, also switch V-Sync on in the game's menu."
-                  checked={!!game.pace}
-                  onChange={(value) => act(setPace(game.appid, value))}
-                />
-              </PanelSectionRow>
-            )}
+            <PanelSectionRow>
+              <ToggleField
+                label="Console Smoothness"
+                description="Your screen's refresh rate follows the game's FPS, so every frame stays equally long. No FPS limit. Works at once, also with generated frames. V-Sync on in the game's menu makes it smoothest. Leave Steam's Frame Limit off."
+                checked={!!game.pace}
+                onChange={(value) => act(setPace(game.appid, value))}
+              />
+            </PanelSectionRow>
             {game.status !== "new" && game.upgradable && settings.driver && (
               <PanelSectionRow>
                 <DropdownItem

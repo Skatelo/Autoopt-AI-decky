@@ -97,7 +97,6 @@ class Game:
     options: str = ""  # its launch options
 
 
-GAMESCOPE_LAYER = Path("/usr/lib/libVkLayer_FROG_gamescope_wsi_x86_64.so")
 _TOOL_NAMES = re.compile(
     r"^(Proton\b|Steam Linux Runtime|Steamworks Common|SteamVR\b|Steam Controller|Lossless Scaling$)", re.I
 )
@@ -160,6 +159,20 @@ def game_environment(appid: str, proc: Path = Path("/proc")) -> set[str]:
             if f"SteamAppId={appid}" in variables or f"SteamGameId={appid}" in variables:
                 found.update(variables)
     return found
+
+
+# Threads that AMD's and Intel's libraries start when frame generation is switched on, and end when it is off. Linux keeps 15 letters.
+_GENERATORS = {"AMD FSR Interpo": "FSR", "AMD ML Interpol": "FSR", "XeSS-FG Present": "XeSS"}
+
+
+def generator(appid: str, proc: Path = Path("/proc")) -> str:
+    """Who generates frames inside the running game right now: the game itself, or OptiScaler with the same libraries."""
+    for entry in proc.iterdir():
+        if entry.name.isdigit() and {f"SteamAppId={appid}", f"SteamGameId={appid}"} & set(_environment(entry)):
+            for thread in entry.glob("task/*/comm"):
+                if name := _GENERATORS.get(_read_bytes(thread).decode("utf-8", "replace").strip()):
+                    return name
+    return ""
 
 
 def fps_counter(proc: Path = Path("/proc")) -> tuple[bool, set[str], str]:
@@ -553,27 +566,6 @@ def windows_folder(game: Game, root: Path) -> Path | None:
     return next((path for path in ([game.prefix] if game.prefix else own) if (path / "drive_c/users").is_dir()), None)
 
 
-_seen: dict[Path, tuple[int, bool]] = {}
-
-
-def _mentions(path: Path, text: bytes) -> bool:
-    """Is this text in the file? Read again only after the file changed."""
-    try:
-        changed = path.stat().st_mtime_ns
-        if _seen.get(path, (None,))[0] != changed:
-            _seen[path] = changed, text in path.read_bytes()
-        return _seen[path][1]
-    except OSError:
-        return False
-
-
-def timed(game: Game, root: Path, layer: Path = GAMESCOPE_LAYER) -> bool:
-    """Can DXVK name the screen refresh for each frame? That takes SteamOS 3.10 (gamescope 3.17) and a Proton with DXVK 3.2 or later.
-
-    Proton puts its DXVK into the game's Windows folder at each start, so this is the one the game used last.
-    """
-    prefix = windows_folder(game, root)
-    return bool(prefix) and _mentions(layer, b"VK_EXT_present_timing") and _mentions(prefix / "drive_c/windows/system32/dxgi.dll", b"enablePresentTiming")
 
 
 def in_use(game: Game, root: Path) -> bool:

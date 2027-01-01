@@ -59,9 +59,8 @@ export interface GameRecord {
   picture?: string[];
   /** What the player says looks wrong. 0: nothing. */
   artifact?: number;
-  /** Console Smoothness: chosen by the player, and what it does. */
+  /** Console Smoothness: chosen by the player. */
   pace?: boolean;
-  pace_text?: string;
   /** Frames shown per real frame, chosen by the player. 0: AutoOpt finds out. */
   framegen?: number;
   sources?: string[];

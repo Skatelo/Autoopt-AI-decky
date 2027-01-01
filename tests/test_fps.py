@@ -15,7 +15,7 @@ class Compositor:
 
     def __init__(self, folder, frames=(), version=7, interface=b"gamescope_control", name="gamescope-0"):
         self.path, self.frames, self.version, self.interface = folder / name, list(frames), version, interface
-        self.asked, self.bound = [], None
+        self.asked, self.bound, self.screen, self.targets = [], None, None, []
 
     async def __aenter__(self):
         self.server = await asyncio.start_unix_server(self.serve, self.path)
@@ -44,6 +44,12 @@ class Compositor:
                 elif target == 2:
                     self.bound = body
                     event(4, 0, struct.pack("=III", 7, 1, 0))  # feature_support
+                    if self.screen:
+                        flags, rates = self.screen
+                        text = struct.pack("=I", 6) + b"eDP-1\0\0\0"
+                        event(4, 1, text * 3 + struct.pack(f"=II{len(rates)}I", flags, 4 * len(rates), *rates))
+                elif (target, size & 0xFFFF) == (4, 1):
+                    self.targets.append(struct.unpack("=II", body))
                 elif (target, size & 0xFFFF) == (4, 6):
                     self.asked.append(struct.unpack("=I", body)[0])
                     if not self.frames:

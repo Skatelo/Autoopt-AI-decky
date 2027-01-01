@@ -220,13 +220,13 @@ def complaint(kind: int, context: Context) -> str:
     return f"THE PLAYER SEES {_COMPLAINTS[kind]}{_DILATE if opti and kind != clarity.OUTLINES else ''}"
 
 
-def paced(limit: int, context: Context) -> str:
+def paced(context: Context) -> str:
     sync = "" if context.layered else " and V-Sync on"
     return (
-        f"CONSOLE SMOOTHNESS: the player wants a game that feels like on a console. AutoOpt limits it to {limit} real FPS from outside, so more "
-        f"are useless. What counts is that the heaviest scenes hold {limit}, not the average: leave about 10% of the time spare, and lower first "
-        f"what causes sudden dips. Spend the rest on better graphics. Switch the game's own FPS limit off{sync}. Search the web also for "
-        f"this game's known fixes against uneven frame pacing, stutter and input lag, and use those that fit this machine."
+        "CONSOLE SMOOTHNESS: the player wants a game that feels like on a console. AutoOpt makes the screen's refresh rate follow the FPS, "
+        "without any limit. So steady FPS count more than high ones: lower first what causes sudden dips and heavy scenes, and spend the rest "
+        f"on better graphics. Switch the game's own FPS limit off{sync}. Search the web also for "
+        "this game's known fixes against uneven frame pacing, stutter and input lag, and use those that fit this machine."
     )
 
 

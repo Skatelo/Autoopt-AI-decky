@@ -180,54 +180,48 @@ Sources: [OptiScaler's wiki](https://github.com/optiscaler/OptiScaler/wiki), [MA
 
 ## Console Smoothness
 
-On a console, a game feels smooth because every frame stays on the screen equally long, not because there are many. The switch **Console Smoothness** below a game does four things for that:
+On a console, a game feels smooth because every frame stays on the screen equally long. At 52 FPS on a 90 Hz screen that is impossible: some frames stay for one refresh and others for two. Limiters solve this by slowing the game down to 45. **Console Smoothness changes the screen instead and sets no FPS limit.**
 
-1. **A limit the game really holds.** It is set as soon as you switch this on and works from the next start of the game, without a play test. If nothing is known about the game yet, AutoOpt begins with 45 FPS on a 90 Hz Steam Deck, 30 on a 60 Hz one, and up to 60 on other devices. After the first play test it goes lower if more than 1 in 10 frames came late, or higher if the graphics card has time left. On a 90 Hz screen that is 90, 45 or 30 FPS, on 60 Hz it is 60 or 30, on 120 Hz also 40.
-2. **Graphics that fit the limit.** The AI gets the limit as its goal, with about 10% of the time to spare for heavy scenes. If the game still misses it after three corrections, or the AI cannot change this game's files, the next lower rate is used.
-3. **V-Sync and a short queue.** V-Sync is switched on from outside, because DXVK needs it to tie frames to the screen. At most 2 finished frames wait instead of the usual 3, and only 1 where that was measured to work, so that the limit costs as little input lag as possible.
-4. **A web search for this game's own problem.** With the switch on, each optimization also searches for known fixes against uneven frame pacing, stutter and input lag in this game, and the AI gets the results.
+1. **The refresh rate follows the FPS.** At 52 FPS the screen runs at 52 Hz. At 41 FPS it runs at 82 Hz, so every frame stays for two refreshes. When a scene gets heavier or lighter, AutoOpt goes along after a few seconds.
+2. **Generated frames count like real ones.** AutoOpt measures the frames that reach the screen. So it works with the frame generation of FSR, XeSS and DLSS, with OptiScaler, LSFG-VK and MAKO, at any number of frames and with any upscaler, without setting anything.
+3. **It finds frame generation by itself.** It recognizes the threads that AMD's and Intel's libraries start while they generate frames, in the running game. LSFG-VK, MAKO, OptiScaler and NVIDIA's are found by their files and settings. Live Check names what it found.
+4. **It stays calm.** A game that waits for the screen cannot show that it could be faster. So AutoOpt briefly tries a slightly faster rate: after 3 seconds, then less and less often, down to about once a minute. If the graphics card suddenly has less to do, it looks right away.
+5. **Steadier graphics.** The AI lowers first what causes sudden dips, and it searches the web for known fixes against uneven pacing and input lag in this game.
 
-After each play test, the game shows how many frames came in time.
+It works at once in a running game and ends with it. Switch V-Sync on in the game's menu for the smoothest picture; in Direct3D 9 to 11 games AutoOpt does it from the next start, if **Tune Graphics Driver** is on and no frame generator is used. Leave Steam's **Frame Limit** off.
 
-**See whether it works.** Open this panel over the running game. **Live Check** at the top shows the real FPS of the last 3 seconds, without needing the FPS counter, and one of these:
+**See whether it works.** Open this panel over the running game. **Live Check** at the top shows the FPS, the refresh rate and how many frames stay equally long:
 
 | Live Check says | Meaning |
 |---|---|
-| Working | The game holds the limit, and at least 9 of 10 frames come in time. |
-| Not active yet | The game was started without the limit. Close it fully and start it again. AutoOpt reads this from the running game itself. |
-| Not working | The game runs faster than the limit, so it ignores it. |
-| On, but too heavy here / uneven here | The limit is there, but the game is too slow for it at this place. |
-| Paused | It cannot work with the current settings. The reason is next to it. |
+| Working | At least 9 of 10 frames stay equally long. |
+| Adjusting | The FPS have just changed, or they vary a lot here. |
+| Uneven here | No refresh rate of this screen fits, for example below 24 FPS, or the screen has only one. |
+| Not possible | SteamOS does not report frames. The reason is next to it. |
 
-| Graphics interface | Launch options |
-|---|---|
-| Direct3D 9 to 11 (DXVK) | `DXVK_CONFIG="dxgi.syncInterval=1;d3d9.presentInterval=1;dxgi.maxFrameLatency=2;d3d9.maxFrameLatency=2;dxgi.maxFrameRate=45;d3d9.maxFrameRate=45"` |
-| Direct3D 12 (VKD3D-Proton) | `VKD3D_SWAPCHAIN_LATENCY_FRAMES=2 VKD3D_FRAME_RATE=45` |
+**Measured** with gamescope 3.17.2, the compositor of SteamOS 3.10, and a test game that AutoOpt watched through the same code as on your device. The screen and the game's load were simulated, on a busy server:
 
-- **Direct3D 12 games:** switch V-Sync on in the game's menu. That cannot be done from outside there.
-- **Best on SteamOS 3.10** (in beta in December 2026) with Proton Experimental. Only there can DXVK name the exact screen refresh for each frame. AutoOpt notices when both are there and then uses a queue of 1. Live Check says "Mode: exact" then, and "Mode: timer" otherwise. With frame generation, V-Sync is left alone.
+| Test game | Even frames, off | Even frames, on | FPS shown, off | FPS shown, on |
+|---|---|---|---|---|
+| OLED, steady 57 FPS | 57% | 96% | 56.9 | 56.3 |
+| OLED, 50, then 75, then 58 FPS | 71% | 96% | 61.0 | 59.7 |
+| OLED, simulated 2x frame generation, V-Sync off, 60 then 76 FPS | 67% | 92% | 66.7 | 63.1 |
+| LCD, 50, then 43 FPS | 70% | 96% | 45.5 | 46.1 |
+| OLED, 41, then 34 FPS | 69% | 89% | 37.0 | 37.4 |
 
-**Measured.** 45 FPS on a 90 Hz screen, in a Direct3D 11 test game that needs 12 ms of the processor and 10 or 17 ms of the graphics card for each frame, with V-Sync on and off. Real DXVK (2.7 and 3.2) and gamescope's own Vulkan layer, but on a busy server: the screen and the graphics card's time were simulated. Averages of 20 runs each on 3.10 and 40 on 3.9:
+Each number is the average of 3 runs of about a minute. A frame counts as even if it stays on the screen within 15% as long as the frames around it. The generated frames came from the test game, not from FSR, XeSS, DLSS or LSFG-VK. Input lag was not measured for this version.
 
-| | Even frames | From input to screen |
-|---|---|---|
-| **SteamOS 3.10: Console Smoothness** | 96% | 46 ms |
-| SteamOS 3.10: [frame-pacer](https://github.com/endjynn/frame-pacer), a free limiter for Linux | 94% | 62 ms |
-| SteamOS 3.10: Console Smoothness before version 1.22 | 84% | 52 ms |
-| **SteamOS 3.9: Console Smoothness** | 77% | 36 ms |
-| SteamOS 3.9: frame-pacer | 92% | 63 ms |
-| SteamOS 3.9: Console Smoothness before version 1.22 | 77% | 35 ms |
+**Limits**
 
-So on SteamOS 3.10 it is at least as even with clearly less input lag. On SteamOS 3.9 it has much less input lag, but frame-pacer is more even, and version 1.22 changes nothing there. On a real device the lag is higher, because the controller, SteamOS and the panel add to it.
+- It needs Game Mode and a screen whose refresh rate SteamOS can change: the Steam Deck LCD (40 to 60 Hz) and OLED (45 to 90 Hz). Most external screens and many other handhelds have a fixed rate or VRR. With VRR, the screen follows the game by itself, so leave that on.
+- Below 45 FPS on the OLED and 40 on the LCD, frames need two or more refreshes each. That is better than before, but not perfect. Frame generation that lifts the game above that helps.
+- No limit is set, but the screen stays just below the game's speed. In the tests, up to 2% fewer frames were shown with V-Sync on, and about 5% fewer with frame generation and V-Sync off.
+- It cannot remove stutter from loading or from building shaders.
+- Nothing was tested on a physical device yet.
 
-- **Why not Frame Limit in the Steam menu?** It is the more even one, and DXVK's makers recommend it over their own. But it adds input lag: [one player filmed](https://github.com/ValveSoftware/gamescope/issues/474) about 156 ms with it and 80 ms with the game's own limit, at 30 FPS. That was in 2022, and it has become better since. If the picture is still uneven with Console Smoothness, switch it off and use Steam's. Never use both.
-- **With frame generation** it works with LSFG-VK, where real frames are limited, and with MAKO, where AutoOpt names the number for MAKO's own Real FPS Limit. OptiScaler and the game's own frame generation are left alone, because a limit would count their frames too.
-- **If it does nothing** (games with Vulkan or OpenGL), AutoOpt notices in the play test, switches it off and says so. If your own launch options are in the way, it says so at once.
-- `DXVK_FRAME_RATE`, which many guides name, was removed in DXVK 3.0.
+Versions 1.20 to 1.22 set an FPS limit here. It goes away with the next start of the game after the update.
 
-Limits: a limiter cannot remove stutter from loading or from building shaders. It needs **Tune Graphics Driver** and is not available for non-Steam games. Nothing was tested on a physical device yet.
-
-The idea comes from [framepacer](https://store.steampowered.com/app/4874400/framepacer/), a paid limiter for Windows. It was not compared, because it is made for Windows. AutoOpt uses none of its code. Sources: [DXVK's settings](https://github.com/doitsujin/dxvk/blob/master/dxvk.conf), [vkd3d-proton's options](https://github.com/HansKristian-Work/vkd3d-proton#environment-variables).
+Sources: [gamescope's protocol](https://github.com/ValveSoftware/gamescope/blob/master/protocol/gamescope-control.xml), [AMD's frame generation library](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), [Intel's](https://github.com/intel/xess), [DXVK's settings](https://github.com/doitsujin/dxvk/blob/master/dxvk.conf).
 
 ## Hidden cores
 
@@ -321,7 +315,7 @@ These are enforced in code, whatever the AI answers:
 - If several games share one Windows folder, its registry is left alone and only folders named after the game are searched.
 - New settings are added only to Unreal's per-user `Engine.ini`, and only from a short list of numeric console variables.
 - When an upscaler or frame generator is in use for the game: motion blur, film grain, chromatic aberration, depth of field and V-Sync are turned off, and in-game frame generation is turned off if an external one is present. If a tool takes the place of the game's own upscaler or frame generation, that stays on.
-- No FPS cap below your display's refresh rate in the game's settings. Only **Console Smoothness** sets one, in the launch options, if you switch it on.
+- No FPS cap below your display's refresh rate, neither in the game's settings nor by **Console Smoothness**.
 - In a game's menu: starts only when you press the button, and never in a game with known anti-cheat files. It never activates items named like a store, purchase, new game, delete, reset, quit, account or online play. It confirms or changes an item only after a picture showed that this item is highlighted. These checks rely on the AI reading the picture correctly, so stay nearby.
 
 **Restore Original Backup** puts the first originals back and stops automatic runs for that game until you press **Optimize Now**.
@@ -363,7 +357,7 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `py_modules/autoopt/shortcuts.py` | Non-Steam games: Heroic, Lutris and plain `.exe` |
 | `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
 | `py_modules/autoopt/drivers.py` | Driver options and the graphics clock test |
-| `py_modules/autoopt/pace.py` | Console Smoothness: the limit and its launch options |
+| `py_modules/autoopt/pace.py` | Console Smoothness: fits the screen's refresh rate to the running game |
 | `src/drivers.ts` | Writes the driver options into Steam's launch options |
 | `py_modules/autoopt/screen.py` | Pictures of the game and input, through gamescope and X11 |
 | `py_modules/autoopt/menu.py` | The AI in a game's menu, and its rules |
