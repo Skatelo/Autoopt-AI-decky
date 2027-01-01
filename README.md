@@ -106,7 +106,7 @@ Which versions it can read: AMD and Intel (Vulkan driver, Mesa, Linux kernel) an
 
 Popular tips that are left out because they do nothing here: `mesa_glthread=true` (already the default for AMD) and `MESA_SHADER_CACHE_MAX_SIZE` (ignored with the single-file shader cache). Also left out: `ntsync` options (current Proton versions use it by themselves, and tests show about the same FPS as before) and `VKD3D_CONFIG=no_upload_hvv` (its developers say it lowers graphics performance).
 
-Tested with a simulated Steam client and a simulated `steamosctl`, not yet on a physical device.
+Checked against Valve's own packages for SteamOS 3.9 and 3.10 (January 2027): the AMD options are in the option tables of both graphics drivers, the driver versions are read from the right place, and the clock was read, raised and reset with Valve's real `steamosctl`, talking to a simulated SteamOS service. The Steam client was simulated too, and nothing was tested on a physical device yet. The NVIDIA options were only compared with NVIDIA's documentation.
 
 Sources: [Mesa's environment variables](https://docs.mesa3d.org/envvars.html), [NVIDIA's OpenGL settings](https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/openglenvvariables.html), [the NVIDIA shader cache problem in Steam](https://github.com/ValveSoftware/steam-for-linux/issues/11392), [vkd3d-proton's options](https://github.com/HansKristian-Work/vkd3d-proton#environment-variables).
 
@@ -136,6 +136,7 @@ The choice **Frame Generation** also helps if a tool is recognized but its multi
 - **Automatic:** after a play test with about 15% speed to spare, or with a graphics card that is at most 65% busy, it is switched on and measured in the next session. If the game then misses its FPS goal, it is switched off again. The game shows the FPS before and with it.
 - **On** and **Off** are your decision, whatever the FPS. **On, show its version in the game** asks FSR or DLSS to write its version on the screen, so that you can see whether it really works.
 - FSR or DLSS must be chosen in the game's own menu, otherwise nothing changes.
+- Proton Experimental uses FSR 4 by itself on separate Radeon RX 7000 cards since September 2026. There, off needs an option of its own, so AutoOpt writes `FSR4_UPGRADE=0`. The FPS "before" may then already include FSR 4.
 - If a game closes before there is any gameplay, it is switched off again, because the game may not start with it.
 - Never used in games with anti-cheat, in non-Steam games, or if another tool such as OptiScaler or ANR already takes the upscaler's place. Your own launch options win.
 

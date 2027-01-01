@@ -980,7 +980,7 @@ class Engine:
 
     @classmethod
     def _driver_changed(cls, record: dict) -> bool:
-        return bool(record.get("driver")) or cls._high(record) or cls._upgraded(record) or record.get("artifact") == clarity.SPECKLES or bool(record.get("pace"))
+        return bool(record.get("driver")) or cls._high(record) or cls._upgraded(record) or record.get("artifact") == clarity.SPECKLES or bool(record.get("pace")) or record.get("upgrade_choice") == OFF
 
     def _usable(self) -> set[str]:
         """Options the current driver knows. The others wait in the record, in case that driver comes back."""
@@ -1046,10 +1046,13 @@ class Engine:
 
     def _upgrade_env(self, record: dict) -> list[str]:
         kind, game = record.get("upgradable"), self.installed.get(record["appid"])
-        if not kind or not self.settings.driver or not self._upgraded(record) or not game or game.shortcut:
+        if not kind or not self.settings.driver or not game or game.shortcut:
             return []
         if kind not in drivers.upgrades(self.hardware):
             return []
+        if not self._upgraded(record):
+            off = record.get("upgrade_choice") == OFF or (record.get("upgrade") or {}).get("mode") == "off"
+            return drivers.without(kind) if off else []
         upgrade = drivers.UPGRADES[kind]
         return upgrade["env"] + (upgrade["label"] if record.get("upgrade_choice") == LABEL else [])
 
@@ -1064,7 +1067,7 @@ class Engine:
         record = self.store.games.get(appid, {})
         if record.get("pace_fps"):
             record["pace_started"] = bool(set(self._pace_env(record)) & set((record.get("driver_set") or {}).get("added", [])))
-        if record.get("upgrade") and set((record.get("driver_set") or {}).get("added", [])) & set(self._upgrade_env(record)):
+        if record.get("upgrade") and self._upgraded(record) and set((record.get("driver_set") or {}).get("added", [])) & set(self._upgrade_env(record)):
             record["upgrade"]["started"] = True
 
     async def _check_start(self, appid: str) -> None:

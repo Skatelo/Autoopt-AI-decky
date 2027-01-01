@@ -67,6 +67,10 @@ UPGRADES = {
         "label": ["DXVK_NVAPI_SET_NGX_DEBUG_OPTIONS=DLSSIndicator=1024"],
     },
 }
+# Since September 2026, Valve's Proton uses FSR 4 by itself on these cards (separate RDNA 3 ones), unless it is told not to.
+# The list is the one in dlls/amdxc64/main.c of Valve's Wine.
+_FSR4_BY_ITSELF = {0x73F0, *range(0x7440, 0x74A0)}
+_NO_FSR4 = "FSR4_UPGRADE=0"
 # Against coloured speckles: pictures go to the screen uncompressed. MAKO sets the same for OpenGL games.
 PLAIN_DISPLAY = "RADV_DEBUG=nodisplaydcc"
 UPGRADE_COST = 0.15  # share of the FPS. Published tests of FSR 4 on RDNA 2 and 3 handhelds: 3 to 15 %
@@ -143,6 +147,13 @@ def upgrades(hardware: dict, sys: Path = Path("/sys")) -> list[str]:
         if all(part.isdigit() for part in version) and tuple(map(int, version)) >= (10, 3):  # RDNA 2
             return ["fsr4"]
     return []
+
+
+def without(kind: str, sys: Path = Path("/sys")) -> list[str]:
+    """What keeps an upgrade off that Proton would otherwise switch on by itself."""
+    cards = {(_read(path / "vendor"), _read(path / "device")) for path in (sys / "class/drm").glob("card*/device")}
+    automatic = any(vendor == "0x1002" and re.fullmatch(r"0x[0-9a-f]+", device) and int(device, 16) in _FSR4_BY_ITSELF for vendor, device in cards)
+    return [_NO_FSR4] if kind == "fsr4" and automatic else []
 
 
 def plain_display(hardware: dict, sys: Path = Path("/sys")) -> list[str]:

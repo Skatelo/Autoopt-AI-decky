@@ -151,6 +151,55 @@ def test_switches_are_respected(deck, change):
     assert not record(deck).get("upgrade")
 
 
+# ---------------------------------------------------------------- cards on which Proton uses FSR 4 by itself
+
+
+@pytest.mark.parametrize("vendor, device, expected", [
+    ("0x1002", "0x7480", ["FSR4_UPGRADE=0"]), ("0x1002", "0x744c", ["FSR4_UPGRADE=0"]), ("0x1002", "0x73f0", ["FSR4_UPGRADE=0"]),
+    ("0x1002", "0x7440", ["FSR4_UPGRADE=0"]), ("0x1002", "0x749f", ["FSR4_UPGRADE=0"]), ("0x1002", "0x743f", []), ("0x1002", "0x74a0", []),
+    ("0x1002", "0x163f", []), ("0x10de", "0x7480", []), ("0x1002", "", [])])
+def test_which_cards_need_to_be_told(tmp_path, vendor, device, expected):
+    folder = tmp_path / "class/drm/card0/device"
+    folder.mkdir(parents=True)
+    (folder / "vendor").write_text(f"{vendor}\n")
+    (folder / "device").write_text(f"{device}\n")
+    assert drivers.without("fsr4", tmp_path) == expected and drivers.without("dlss", tmp_path) == []
+
+
+@pytest.fixture
+def rdna3(deck, monkeypatch):
+    monkeypatch.setattr(drivers, "without", lambda kind: ["FSR4_UPGRADE=0"] if kind == "fsr4" else [])
+    return deck
+
+
+def test_off_really_means_off(rdna3):
+    engine = rdna3.rig.engine
+    assert steam(rdna3.rig) == ""  # nothing decided yet: Proton does what it does
+    asyncio.run(engine.set_upgrade(APPID, 2))
+    options = steam(rdna3.rig)
+    assert options == "FSR4_UPGRADE=0 %command%"
+    assert engine._driver_changed({"upgrade_choice": 2}) and not engine._driver_changed({})  # can be restored without any changed file
+    asyncio.run(engine.set_upgrade(APPID, 1))
+    options = steam(rdna3.rig, options)
+    assert options == " ".join(FSR) + " %command%"
+    asyncio.run(engine.set_upgrade(APPID, 0))
+    assert steam(rdna3.rig, options) == ""
+
+
+def test_too_slow_really_switches_it_off_and_that_is_no_trial(rdna3):
+    options = session(rdna3, 22, session(rdna3, 12))
+    assert options == "FSR4_UPGRADE=0 %command%" and record(rdna3)["upgrade"]["mode"] == "off"
+    text, toasts = record(rdna3)["upgrade"]["text"], len(rdna3.rig.toasts)
+    quick(rdna3, True)  # closed at once: has nothing to do with an upgrade that is off
+    assert record(rdna3)["upgrade"]["text"] == text and len(rdna3.rig.toasts) == toasts
+
+
+def test_the_players_own_option_is_not_contradicted(rdna3):
+    own = "PROTON_FSR4_UPGRADE=1 FSR4_UPGRADE=1 %command%"
+    assert session(rdna3, 12, own) == own
+    assert session(rdna3, 12, own) == own and "Your own launch options" in record(rdna3)["upgrade"]["text"]
+
+
 # ---------------------------------------------------------------- a game that does not start
 
 
