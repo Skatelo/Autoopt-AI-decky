@@ -85,9 +85,12 @@ def test_whether_frames_can_be_tied_to_the_screen(game, tmp_path, monkeypatch):
     assert "dxgi.maxFrameLatency=1" in on(game)
     assert not write(dxgi, b"older Proton", 2)  # noticed without a restart
     assert "dxgi.maxFrameLatency=2" in steam(game.rig, "")
+    monkeypatch.setattr(detector, "windows_folder", lambda game, root: None)
+    assert detector.timed(found, engine.steam, layer) is False  # never started: no Windows folder yet
 
 
 def test_what_the_ai_is_told():
+    assert "Search the web also for this game's known fixes against uneven frame pacing" in prompt.paced(45, patcher.Context())
     assert "hold 45" in prompt.paced(45, patcher.Context()) and "V-Sync on" in prompt.paced(45, patcher.Context())
     assert "V-Sync" not in prompt.paced(45, patcher.Context(stack=[MAKO]))  # the rules for these tools say off
 

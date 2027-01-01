@@ -7,7 +7,7 @@ from test_artifacts import meter
 from test_clarity import LSFG
 from test_engine import play, rig  # noqa: F401
 from test_fps import Compositor, runtime  # noqa: F401
-from test_pace import game, on, record  # noqa: F401
+from test_pace import game, on, record, steam  # noqa: F401
 
 from autoopt import detector, drivers, fps, pace
 from autoopt import engine as engine_module
@@ -130,6 +130,17 @@ def test_it_says_when_frames_are_tied_to_the_screen(now, monkeypatch):
     assert found["pace"] == "Working" and "Mode: exact" in found["text"]
     now.started = STARTED  # started before SteamOS or Proton was updated
     assert now.look()["pace"] == "Not active yet"
+
+
+def test_the_mode_is_left_out_where_it_says_nothing(now):
+    on(now)
+    now.rig.engine.settings.driver = False  # no launch options of ours, so nothing is known about the queue
+    assert now.look()["pace"] == "Working" and "Mode" not in now.look()["text"]
+    now.rig.engine.settings.driver = True
+    record(now)["pace_fps"], now.frames = 90, [(90, 260)]  # the screen itself is the limit
+    steam(now.rig, "")
+    found = now.look()
+    assert found["pace"] == "Working" and "90 real FPS" in found["text"] and "Mode" not in found["text"]
 
 
 def test_the_game_runs_since_before_the_switch(now):

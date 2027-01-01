@@ -143,6 +143,24 @@ def test_tinyfish_gets_sites_as_a_filter_and_comes_first(web):
     assert not any("tavily" in c["url"] or "duckduckgo" in c["url"] for c in web.calls)
 
 
+def test_smoothness_gets_its_own_query_and_room_for_its_results(web, monkeypatch):
+    async def facts(game, appid):
+        return [search.Result("t", f"https://facts.com/{n}", "c") for n in range(6)], []
+
+    def answer(call):
+        query = call["params"]["query"]
+        return {"results": [{"title": "t", "url": f"https://a.com/{abs(hash(query))}/{n}", "snippet": "c"} for n in range(10)]}
+
+    monkeypatch.setattr(search, "facts", facts)
+    web.routes["api.search.tinyfish.ai"] = answer
+    plain, _ = run(search.research("Test Game", "1", "tinyfish", {"tinyfish": "k"}))
+    asked = len(web.calls)
+    smooth, _ = run(search.research("Test Game", "1", "tinyfish", {"tinyfish": "k"}, smooth=True))
+    assert (len(plain), len(smooth)) == (16, 22)
+    first = next(c["params"]["query"] for c in web.calls[asked:] if "tinyfish" in c["url"])
+    assert "frame pacing" in first and not any("frame pacing" in str(c.get("params")) for c in web.calls[:asked])
+
+
 def test_tinyfish_limit_falls_back_to_duckduckgo(web):
     web.routes["api.search.tinyfish.ai"] = net.HttpError(429, "")
     web.routes["duckduckgo.com"] = DDG
