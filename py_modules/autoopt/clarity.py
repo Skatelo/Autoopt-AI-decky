@@ -116,6 +116,7 @@ def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
             "OptiScaler makes its frames from the upscaler here, and HUDFix is off, so text and markers can smear. Turn HUDFix on in "
             "OptiScaler's menu (Insert key). If the game crashes with it, turn it off again."
         )
+    found += _better_helixsr(record.get("stack", []), multiplier, real)
     if multiplier < 2 or real.seconds < MIN_SECONDS:
         return found
     name, tool = tools[0]["name"] if tools else "the game's frame generation", tools[0] if tools else {}
@@ -153,6 +154,34 @@ def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
             found.append(f"For {'cleaner edges' if warping else 'less ghosting'}, {' and '.join(better)} in {name}. It costs a little speed.")
         elif tool["id"] == "mako" and real.load is not None and real.load <= SPARE:
             found += _better_mako(tool, real.load)
+    return found
+
+
+def _better_helixsr(stack: list[dict], multiplier: int, real: Meter) -> list[str]:
+    """What HelixSR's makers name as causes of ghosting, and the way around the one no setting removes."""
+    found = []
+    for item in stack:
+        if item.get("active") and item.get("reuse"):
+            found.append(
+                f"HelixSR saves time here by running part of its network only every {'second' if item['reuse'] == '1:2' else 'fourth'} frame "
+                f"(DeepReuse {item['reuse']}). That can leave trails behind moving things. Set DeepReuse to exact in HelixSR's settings and restart the game."
+            )
+    made = {item["helix_fg"] for item in generators(stack) if item.get("helix_fg")}
+    if multiplier < 2 or not made:
+        return found
+    if "old" in made:
+        found.append(
+            "This HelixSR is older than 3.4.1. That version has less ghosting next to things that stay still on screen, like your character "
+            "while the camera turns. Update HelixSR for this game first."
+        )
+    if multiplier > 2 and not (real.seconds >= MIN_SECONDS and real.average < MINIMUM):  # then another tip says it
+        found.append(f"HelixSR makes {multiplier - 1} frames between two real ones here. Set it to 2x: every guessed frame less is less ghosting.")
+    mako = any(item["id"] == "mako" for item in stack)
+    found.append(
+        "If a halo stays around characters in fast camera turns: HelixSR's makers know it, and no setting removes it. Keep HelixSR for the picture and "
+        f"let MAKO make the frames{'' if mako else ' (a free Decky plugin)'}. Set FG Input to None in HelixSR's menu (Insert key), switch frame generation off "
+        "in the game, switch MAKO on for it, and restart it. Never use both at once."
+    )
     return found
 
 

@@ -937,6 +937,31 @@ def helixsr_live(folders: list[Path]) -> int:
     return 1 if paused or time.time() - newest > _HELIXSR_SILENT else 1 + shown
 
 
+def _helixsr(scan: Scan, generates: bool) -> dict:
+    """What makes HelixSR leave trails, by its own release notes. Its settings are only read.
+
+    ``reuse``: part of its network runs only every second or fourth frame. ``helix_fg``: its frame generation is in use,
+    "new" from 3.4.1 on, which has less ghosting next to things that stay still on screen. Only the DLL tells that for
+    sure, because an update can leave the old settings file behind.
+    """
+    hosts = list(dict.fromkeys(path.parent for path in (*scan.optiscaler, *scan.swaps)))
+    main = [_ini(path).get("helixsr.deepreuse", "") for path in scan.optiscaler if path.name.lower() == "optiscaler.ini"]
+    own = [
+        value for host in hosts for pattern in ("helixsr.ini", "HelixSR/helixsr.ini", "OptiScaler/custom/*/*/*.ini", "custom/*/*/*.ini")
+        for path in sorted(host.glob(pattern)) for key, value in _ini(path).items() if key.endswith(".deepreuse")
+    ]
+    found = {"reuse": next((value for value in main + own if re.fullmatch(r"1:[24]", value)), "")}
+    if not generates:
+        return found
+    new = False
+    for folder in helixsr_folders(scan):
+        try:
+            new |= b"SceneChange" in (folder / "nvngx_dlssg.dll").read_bytes()
+        except OSError:
+            continue
+    return {**found, "helix_fg": "new" if new else "old"}
+
+
 def _named(pattern: str, text: str) -> str:
     """The value of a shell variable, or an empty string."""
     found = re.search(rf"(?<!\w){pattern}=(?:'([^']*)'|\"([^\"$]*)\"|([^\s'\"$]+))", text)
@@ -963,12 +988,16 @@ def _optiscaler(files: list[Path]) -> tuple[str, dict]:
         return "" if value in ("", "auto", "nofg") or setup.get("framegen.enabled", "").lower() == "false" else value
 
     setup = next(filter(source, setups), setups[0] if setups else {})
-    keys = [f"upscalers.{api}upscaler" for api in ("dx12", "dx11", "vulkan")] + ["framegen.fgnvngxreplacement"] * bool(source(setup))
+    output = setup.get("framegen.fgoutput", "").lower()
+    replaced = source(setup) == "nvngxfg" or bool(source(setup)) and output == "dlssg"  # the replacement does nothing otherwise
+    keys = [f"upscalers.{api}upscaler" for api in ("dx12", "dx11", "vulkan")] + ["framegen.fgnvngxreplacement"] * replaced
     names = [value for key in keys if (value := setup.get(key, "")).lower() not in ("", "auto", "none")]
     names = [_BACKENDS.get(re.sub(r"_(12|vk)$", "", name.lower()), name[:40]) for name in names]
     settings = {"uses": " + ".join(dict.fromkeys(names))}
     if source(setup):
-        settings["fg_output"] = setup.get("framegen.fgoutput", "").lower()
+        settings["fg_output"] = output
+    if replaced and setup.get("framegen.fgnvngxreplacement", "").lower().startswith("helixsr"):
+        settings["helix_fg"] = "old"  # until its DLL tells more
     if source(setup) == "upscaler":
         settings["hudfix"] = setup.get("optifg.hudfix", "").lower() == "true"
     return source(setup), settings
@@ -1015,7 +1044,7 @@ def _add_swaps(add, scan: Scan, options: str, game: Game) -> None:
         add("dlssg-to-fsr3", "DLSS to FSR 3 frame generation", [(True, found)], True, True, False, "dlssg")
     elif named("helixsr"):
         frames = any(folder.name == "helixsr-fg" and folder.is_dir() for folder in helixsr_folders(scan))
-        add("helixsr", "HelixSR", [(True, found)], True, frames, True, "dlssg" if frames else "", {"swaps": True})
+        add("helixsr", "HelixSR", [(True, found)], True, frames, True, "dlssg" if frames else "", {"swaps": True, **_helixsr(scan, frames)})
     elif named("nvngx.dll", "_nvngx.dll"):
         add("nvngx", "DLSS replacement", [(True, found)], True, False, True, settings={"swaps": True})
     if named("amdxcffx64"):
@@ -1066,7 +1095,7 @@ def detect_stack(home: Path, decky_home: Path, root: Path, game: Game, scan: Sca
             ((home / "fgmod/fgmod").exists(), "~/fgmod/fgmod"),
             (fgmod_launch, "launch options"),
         ],
-        scan.optiscaler or fgmod_launch, source, True, source, {**uses, "swaps": True},
+        scan.optiscaler or fgmod_launch, source, True, source, {**uses, "swaps": True, **(_helixsr(scan, "helix_fg" in uses) if helixsr else {})},
     )
     if not scan.optiscaler:  # it brings the files of the others along
         _add_swaps(add, scan, options, game)
