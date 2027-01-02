@@ -44,6 +44,7 @@ import {
   setArtifact,
   setPace,
   setPaceBy,
+  setPair,
   setUpgrade,
   setToggle,
   testConnection,
@@ -219,6 +220,9 @@ function GameCard({ game, usable, measuring, problem }: { game: GameRecord; usab
               <Badge key={item.id} text={item.uses ? `${item.name}: ${item.uses}` : item.name} active={item.active} />
             ))}
           </div>
+        )}
+        {!!game.paired?.length && (
+          <div style={{ color: "#66c0f4", fontSize: 12 }}>Apex Neural Rendering keeps the picture, and MAKO makes the frames.</div>
         )}
         {game.picture?.map((tip) => (
           <div key={tip} style={{ color: "#e5b143", fontSize: 12, marginTop: 4 }}>
@@ -769,6 +773,16 @@ function Content() {
                   rgOptions={PACE_BY}
                   selectedOption={game.pace_by ?? 0}
                   onChange={(option) => act(setPaceBy(game.appid, option.data))}
+                />
+              </PanelSectionRow>
+            )}
+            {(!!game.paired?.length || game.pair === false) && (
+              <PanelSectionRow>
+                <ToggleField
+                  label="MAKO Makes the Frames"
+                  description="Apex Neural Rendering keeps the picture, and only its own frame generation is off. Switch frame generation off in the game's menu too."
+                  checked={game.pair !== false}
+                  onChange={(value) => act(setPair(game.appid, value))}
                 />
               </PanelSectionRow>
             )}

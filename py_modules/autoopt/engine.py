@@ -8,7 +8,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import ai_client, clarity, cores, detector, drivers, fps, menu, native, pace, patcher, prompt, screen, search, shortcuts
+from . import ai_client, clarity, cores, detector, drivers, fps, menu, native, pace, pairing, patcher, prompt, screen, search, shortcuts
 from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
@@ -84,6 +84,7 @@ class Engine:
         self._waiting: dict[str, dict] = {}  # games to optimize once they are closed
         self._missing: dict[str, int] = {}
         self._lock = asyncio.Lock()  # one writer at a time: optimize or restore
+        self._pairing = asyncio.Lock()  # not the one above: a starting game cannot wait for an AI's answer
         self._tasks: list[asyncio.Task] = []
         self._meters: dict[str, tuple[asyncio.Task, fps.Meter, str]] = {}  # running games being measured
         self._live: dict[str, dict] = {}  # what MAKO said it was doing in them
@@ -274,7 +275,7 @@ class Engine:
                 self.store.known.discard(appid)
                 record.update(status="uninstalled", message="", rolled_back=False, failures=0, tuned=False, fps={}, advice=[], menu={}, ran=False,
                               picked=False, tunes=0, test="", predicted=False, driver=[], clock=None, warmup=False, picture=[],
-                              upgrade={}, upgrade_choice=AUTO, upgradable="", artifact=0, **_NO_COMPARISON)
+                              upgrade={}, upgrade_choice=AUTO, upgradable="", artifact=0, pair=True, **_NO_COMPARISON)
                 self.store.save()
 
     async def keys_changed(self) -> None:
@@ -314,6 +315,7 @@ class Engine:
             await self._wait_for_close(appid, trigger)
             return
         await self._stop_measuring(appid)  # this session still belongs to the old settings
+        await self._pair(appid)
         if trigger == "tune":
             await self._correct(game)
             return
@@ -836,6 +838,7 @@ class Engine:
         for appid in self._meters.keys() - running:
             await self._stop_measuring(appid)
             await self._check_start(appid)
+            await self._pair(appid)
             await self._after_play(appid)
         load = await asyncio.to_thread(detector.gpu_busy) if self._meters else None
         for appid, (_, matcher) in self._pacing.items():
@@ -1070,6 +1073,74 @@ class Engine:
         skipped = len(state["asked"]) - len(state["added"])
         self._log.info("Launch options of %s: %d driver options set, %d left to the player", appid, len(state["added"]), skipped)
         await self._set(appid, driver_set=state)
+
+    # ------------------------------------------------------------ Apex Neural Rendering together with MAKO
+
+    async def game_starting(self, appid: str) -> None:
+        """Steam is about to start the game: the last moment to set up what was installed since."""
+        if appid not in self.installed:
+            await self._refresh()
+        await self._pair(appid, starting=True)
+
+    async def _pair(self, appid: str, starting: bool = False, toast: bool = True) -> None:
+        """With both in a game, ANR keeps the picture and MAKO makes the frames. Without MAKO, ANR makes them again."""
+        game = self.installed.get(appid)
+        if not game or not game.install_dir:
+            return
+        async with self._pairing:
+            if not starting and await self._in_use(appid):
+                return
+            before = self.store.games.get(appid, {})
+            paired, changed = await asyncio.to_thread(self._share_work, game, before)
+            if paired == (before.get("paired") or []):
+                return
+            record = self.store.games.setdefault(appid, {"appid": appid, "name": game.name, "status": "new"})
+            what = "Apex Neural Rendering keeps the picture, and MAKO makes the frames" if paired else "Apex Neural Rendering makes the frames again"
+            if changed:  # otherwise ANR is gone, and there was nothing to give back
+                self._log.info("%s: %s", appid, what)
+            await self._set(appid, toast=f"{game.name}: {what}" if toast and changed else "", paired=paired, library=str(game.library))
+        if record.get("status") in ("optimized", "advice"):
+            await self._check_picture(appid, record)
+
+    def _share_work(self, game: detector.Game, record: dict) -> tuple[list[dict], bool]:
+        """What is switched off in ANR's settings afterwards, with the values to go back to, and if a file was changed."""
+        changed = False
+        saved = {(item["file"], item["key"]): item for item in record.get("paired") or []}
+        if not saved and not any((self.home / path).exists() for path in (".config/mako-render", ".local/bin/mako-run")):
+            return [], False
+        scan = detector.scan_game(game, self.steam, self.home)
+        active = {item["id"]: item for item in detector.detect_stack(self.home, self.decky_home, self.steam, game, scan) if item["active"]}
+        if record.get("pair", True) and active.get("mako", {}).get("frame_gen") and pairing.makes_picture(active):
+            for switch in pairing.switches(scan):
+                item = {"file": str(switch.path.relative_to(game.install_dir)), "section": switch.section, "key": switch.key, "old": switch.old, "new": switch.new}
+                try:
+                    if pairing.write(game.install_dir, switch.path, switch.section, switch.key, switch.old, switch.new):
+                        saved[item["file"], item["key"]] = item
+                        changed = True
+                except OSError as error:
+                    self._log.warning("Frame generation of ANR stays on in %s: %s", game.appid, error.strerror)
+        else:
+            for key, item in list(saved.items()):
+                try:
+                    changed |= pairing.undo(game.install_dir, item)
+                    del saved[key]
+                except OSError as error:
+                    self._log.warning("Frame generation of ANR stays off in %s: %s", game.appid, error.strerror)
+        return list(saved.values()), changed
+
+    async def set_pair(self, appid: str, on: bool) -> dict:
+        """The player decides who makes the frames in a game with both."""
+        if appid not in self.store.games:
+            return {"ok": False, "message": "This is not possible"}
+        if await self._in_use(appid):
+            return {"ok": False, "message": "Close the game first"}
+        await self._set(appid, pair=on)
+        await self._pair(appid, toast=False)
+        if bool(self.store.games[appid].get("paired")) != on:
+            return {"ok": False, "message": "Saved, but nothing was changed now. It works as soon as both tools are on for this game and their files can be written."}
+        if on:
+            return {"ok": True, "message": "Saved. MAKO makes the frames from the next start."}
+        return {"ok": True, "message": "Saved. ANR makes its own frames from the next start. Switch MAKO's off for this game."}
 
     # ------------------------------------------------------------ upscaler upgrade
 
@@ -1462,8 +1533,11 @@ class Engine:
             if not game:
                 return {"ok": False, "message": "The game is not installed"}
             record = self.store.games.get(appid, {})
-            driver = self._driver_changed(record)
-            if not self.backups.files(appid) and not driver:
+            driver, paired = self._driver_changed(record), bool(record.get("paired"))
+            if paired:
+                record["pair"] = False
+                await self._pair(appid, toast=False)
+            if not self.backups.files(appid) and not driver and not paired:
                 return {"ok": False, "message": "There is no backup for this game"}
             roots = await asyncio.to_thread(detector.config_roots, game, self.steam, self.home)
             restored, problems = await asyncio.to_thread(self.backups.restore, appid, roots)
@@ -1480,9 +1554,11 @@ class Engine:
                 appid, status="restored", message="", changes=[], sources=[], summary="", retry_at=0, tuned=False,
                 picked=False, tunes=0, test="", predicted=False, picture=[],
             )
-            parts = [f"Restored {len(restored)} original files"] if restored or not driver else []
+            parts = [f"Restored {len(restored)} original files"] if restored or not (driver or paired) else []
             if driver:
                 parts.append("driver settings reset" if parts else "Driver settings reset")
+            if paired:
+                parts.append(f"{'frame' if parts else 'Frame'} generation given back to Apex Neural Rendering")
             return {"ok": True, "message": " and ".join(parts)}
 
     # ------------------------------------------------------------ UI state
@@ -1500,7 +1576,7 @@ class Engine:
                     "appid": appid,
                     "name": game.name if game else record.get("name", appid),
                     "status": record.get("status", "new"),
-                    "has_backup": bool(record and (self._driver_changed(record) or self.backups.files(appid))),
+                    "has_backup": bool(record and (self._driver_changed(record) or record.get("paired") or self.backups.files(appid))),
                     # Say that it is on only if it is.
                     "upgrade": {} if self._upgraded(record) and not (game and self._upgrade_env(record)) else record.get("upgrade") or {},
                     "updated": bool(game and record.get("buildid") and record["buildid"] != game.buildid),

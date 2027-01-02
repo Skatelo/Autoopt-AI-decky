@@ -1,4 +1,4 @@
-import { gameClosed, launchFinished } from "./api";
+import { gameClosed, gameStarting, launchFinished } from "./api";
 
 interface Unregisterable {
   unregister: () => void;
@@ -51,7 +51,9 @@ export function watchGames(): () => void {
 
   hook(() =>
     client?.Apps?.RegisterForGameActionStart?.((actionId, appId, action) => {
-      if (action === "LaunchApp") launches.set(actionId, toAppId(appId));
+      if (action !== "LaunchApp") return;
+      launches.set(actionId, toAppId(appId));
+      gameStarting(toAppId(appId)).catch(report);
     }),
   );
   hook(() =>

@@ -109,6 +109,9 @@ class Plugin:
     async def game_closed(self, appid: str) -> None:
         await self.engine.game_closed(str(appid))
 
+    async def game_starting(self, appid: str) -> None:
+        await self.engine.game_starting(str(appid))
+
     async def launch_finished(self, appid: str) -> None:
         self.engine.launch_finished(str(appid))
 
@@ -145,6 +148,9 @@ class Plugin:
 
     async def set_pace(self, appid: str, on: bool) -> dict:
         return await self.engine.set_pace(str(appid), bool(on))
+
+    async def set_pair(self, appid: str, on: bool) -> dict:
+        return await self.engine.set_pair(str(appid), bool(on))
 
     async def set_pace_by(self, appid: str, by: int) -> dict:
         return await self.engine.set_pace_by(str(appid), int(by))

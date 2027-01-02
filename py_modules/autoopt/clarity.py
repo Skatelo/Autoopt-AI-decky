@@ -1,7 +1,7 @@
 """Why a frame generator shows ghosting in this game, and what helps.
 
 A generated frame is a guess between two real ones, so it can only be as clean as they are close together. The settings
-of the tools belong to them and are only read here. The player gets a tip, and AutoOpt changes what is its own: the
+of the tools belong to them and are only read here (``pairing`` has the one exception). The player gets a tip, and AutoOpt changes what is its own: the
 game's settings.
 
 What counts is how a tool works, not its name. Some add frames to whatever the game shows (MAKO, LSFG-VK). Others take
@@ -104,6 +104,12 @@ def notes(record: dict, multiplier: int, real: Meter, screen: int) -> list[str]:
     if new := [name for name in in_use(record) if name not in record.get("fitted", [])]:
         found.append(f"{' and '.join(new)} came after AutoOpt chose the settings. Press Optimize Now, so that they fit together.")
     names = [item["name"] for item in tools] + ((swaps[:1] or ["the game itself"]) if record.get("own_framegen") else [])
+    if record.get("paired") and record.get("own_framegen") and [item["id"] for item in tools] == ["mako"]:
+        found.append(
+            "MAKO makes the frames here, but frame generation is still on in the game's menu. Switch it off there, or both add frames and "
+            "cause strong ghosting."
+        )
+        return found
     if len(names) > 1 and tools:
         names = " and ".join(names)
         found.append(f"{names} both add frames to this game. Guessing from guessed frames causes strong ghosting: keep one of them.")

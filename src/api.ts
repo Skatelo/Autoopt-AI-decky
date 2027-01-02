@@ -61,6 +61,10 @@ export interface GameRecord {
   artifact?: number;
   /** Console Smoothness: chosen by the player. */
   pace?: boolean;
+  /** What is switched off in Apex Neural Rendering, so that MAKO makes the frames. */
+  paired?: { file: string }[];
+  /** False: the player wants ANR to make its own frames. */
+  pair?: boolean;
   /** What Console Smoothness follows. 0: the game and Steam's Frame Limit, 1: only the game, 2: only Steam. */
   pace_by?: number;
   /** Frames shown per real frame, chosen by the player. 0: AutoOpt finds out. */
@@ -164,6 +168,7 @@ export const testConnection = callable<[], Result>("test_connection");
 export const phoneStart = callable<[], Result & { url: string }>("phone_start");
 export const phoneStop = callable<[url: string], void>("phone_stop");
 export const gameClosed = callable<[appid: string], void>("game_closed");
+export const gameStarting = callable<[appid: string], void>("game_starting");
 export const launchFinished = callable<[appid: string], void>("launch_finished");
 export const reoptimize = callable<[appid: string], Result>("reoptimize");
 export const optimizeGames = callable<[appids: string[]], Result>("optimize_games");
@@ -176,6 +181,7 @@ export const menuStop = callable<[], void>("menu_stop");
 export const setFramegen = callable<[appid: string, multiplier: number], Result>("set_framegen");
 export const setArtifact = callable<[appid: string, kind: number], Result>("set_artifact");
 export const setPace = callable<[appid: string, on: boolean], Result>("set_pace");
+export const setPair = callable<[appid: string, on: boolean], Result>("set_pair");
 export const setPaceBy = callable<[appid: string, by: number], Result>("set_pace_by");
 export const steamLimit = callable<[fps: number, limits: boolean], void>("steam_limit");
 export const getLive = callable<[], Live>("live");

@@ -168,7 +168,17 @@ What it costs: XDA measured FSR 4 against FSR 3.1 on a Steam Deck (through OptiS
 
 **Together with MAKO.** While a game runs, MAKO 5.9 writes down what it is really doing, and AutoOpt reads that: which profile is in use (battery or charger), what you changed while playing, and whether it makes frames at all. If the graphics card has room left, AutoOpt names the next step from MAKO's own guide: MAKO FG Mode on Quality, then Camera Control; with LSFG, HDR Quality on Balanced if you play in HDR. With too few real frames it names Motion Boost, which looks smoother but softer. AutoOpt never changes MAKO's settings.
 
-**Together with HelixSR.** HelixSR 3.4 upscales and makes its own frames, 2x to 6x, inside OptiScaler or by itself. AutoOpt recognizes both forms, keeps the game's DLSS and DLSS frame generation on, because HelixSR takes their place, and never edits `helixsr.ini` or `OptiScaler.ini`. While you play, it reads from HelixSR's log how many frames are added, so real frames are counted correctly at every multiplier. HelixSR writes that line every 600 real frames, so a change shows up after 10 to 20 seconds.
+**Apex Neural Rendering together with MAKO.** Both can make frames, and two at once guess from each other's guesses. ANR's makers let its three parts be switched one by one, so AutoOpt shares the work by itself: if both are on for a game, ANR keeps its super resolution and ray reconstruction, and MAKO makes the frames.
+
+- It happens when a game starts, when it closes, and before AutoOpt optimizes it. You get a message. If it comes too late for a start, it works from the next one, because ANR reads its settings only when the game starts.
+- One value is changed: `fg` in ANR's `anr.ini`, or `FGInput` in `OptiScaler.ini` if ANR runs inside OptiScaler. The rest of the file stays as it is.
+- Switch frame generation off in the game's menu too. AutoOpt does that if it can edit that setting, and otherwise tells you if it is still on.
+- If you switch MAKO or its frame generation off for the game, ANR gets its own back. **MAKO Makes the Frames** below the game switches this off, and **Restore Original Backup** undoes it.
+- Needed: ANR working in the game (its own instructions tell the launch options), and a MAKO profile that lists the game with frame generation on. AutoOpt installs neither.
+
+Checked with the files of ANR 0.2.1 and made-up games, not yet with both running in a real game.
+
+**Together with HelixSR.** HelixSR 3.4 upscales and makes its own frames, 2x to 6x, inside OptiScaler or by itself. AutoOpt recognizes both forms, keeps the game's DLSS and DLSS frame generation on, because HelixSR takes their place, and never edits HelixSR's settings. While you play, it reads from HelixSR's log how many frames are added, so real frames are counted correctly at every multiplier. HelixSR writes that line every 600 real frames, so a change shows up after 10 to 20 seconds.
 
 **Ghosting with HelixSR only.** Its release notes name three causes, and AutoOpt looks for each and says what to do under Cleaner picture. Frame generation from before 3.4.1 ghosts next to things that stay still on screen: update it. DeepReuse at 1:2 or 1:4 runs part of the network only every second or fourth frame, which can leave trails: set it to exact. And in 3.4.1, fast camera turns can leave a faint halo around characters. No setting removes that one, and HelixSR's DLL is closed source, so the way around it is HelixSR for the picture and MAKO for the frames, never both for frames.
 
@@ -351,7 +361,7 @@ These are each provider's everyday models, not the most expensive ones. If the l
 These are enforced in code, whatever the AI answers:
 
 - In launch options, only adds or removes the driver options listed above.
-- Never edits Steam files, `OptiScaler.ini`, `helixsr.ini`, `anr.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored.
+- Never edits Steam files, `helixsr.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored. Of `anr.ini` and `OptiScaler.ini` it only ever changes the one value that lets [MAKO make the frames for ANR](#less-ghosting-with-upscalers-and-frame-generation).
 - Never writes while the game or its Wine process is running. If one file fails, all files of that game are rolled back.
 - Never touches the install folder of a game with anti-cheat.
 - Never changes resolution, window mode, language, controls, audio or account settings.
