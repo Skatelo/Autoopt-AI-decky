@@ -195,7 +195,7 @@ Once a day, while no game is running, AutoOpt looks for new versions and install
 | MAKO | By itself, through the MAKO plugin or Decky MultiFrameGen. Restart the device once afterwards. |
 | OptiScaler | By itself, through Decky Framegen or Decky MultiFrameGen |
 | FSR4 Injector, ANR FG | By itself, through Decky MultiFrameGen |
-| Decky LSFG-VK | It comes with its plugin. Decky deletes LSFG-VK and its profiles when it replaces the plugin, so AutoOpt keeps a copy, puts the profiles back and installs it again. |
+| Decky LSFG-VK | It comes with its plugin. Decky deletes LSFG-VK and its profiles when it replaces the plugin, so AutoOpt keeps a copy, puts the profiles back and installs it again. If you install it yourself before that, your old profiles are in `lsfg-vk.old.toml` in AutoOpt's settings folder. |
 | Apex Neural Rendering from its own installer | By itself. No plugin looks after it, so AutoOpt replaces its files the way its installer does and keeps `anr.ini`. |
 | HelixSR | You are told. Its setup needs your agreement to NVIDIA's licence, so you start it in its plugin. |
 | The Decky plugins themselves, AutoOpt included | You are told, and one button installs them all. Decky asks you first. |

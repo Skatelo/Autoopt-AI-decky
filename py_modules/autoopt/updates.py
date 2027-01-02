@@ -184,8 +184,12 @@ class Updates:
         except OSError:
             conf = b""
         if version and conf:
+            replaced = saved.get("version", version) != version
+            if replaced and self._copy.exists() and self._copy.read_bytes() != conf:
+                # The player was faster and installed it again, which starts with new profiles.
+                atomic_write(self._copy.with_name("lsfg-vk.old.toml"), self._copy.read_bytes())
             atomic_write(self._copy, conf)
-            renew = {"renew": True} if saved.get("version", version) != version else {}
+            renew = {"renew": True} if replaced else {}
             self.lsfg = {"version": version, **renew}
         elif version and saved.get("version") and saved["version"] != version and self._copy.exists():
             self.lsfg = {"version": version, "renew": True}

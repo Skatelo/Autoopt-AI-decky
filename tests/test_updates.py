@@ -13,6 +13,7 @@ from test_engine import rig  # noqa: F401
 
 from autoopt import anr_files, net, updates
 from autoopt.store import Settings
+from main import Plugin
 
 NOW = 1_800_000_000.0
 SHA = "a" * 64
@@ -170,6 +171,24 @@ def test_optiscaler_is_what_framegen_brings(up, world, web):
     assert plan(up)["optiscaler"]["version"] == "0.9.1" and path.read_text() == "damaged"  # not ours to move away
 
 
+def test_a_damaged_plugin_does_not_hide_the_others(up, world, web):
+    world.write(world.decky / "plugins/0/plugin.json", "{")
+    world.write(world.decky / "plugins/1/plugin.json", "[]")
+    framegen(world)
+    world.write(world.home / "fgmod/version.txt", "0.9.1")
+    found = plan(up)
+    assert found["installed"] == {updates.FRAMEGEN: "0.17"} and found["optiscaler"]["latest"] == "0.9.4"
+
+
+def test_without_framegens_own_version_optiscaler_is_left_alone(up, world, web):
+    framegen(world)
+    world.write(world.home / "fgmod/version.txt", "0.9.1")
+    (world.decky / "plugins" / updates.FRAMEGEN / "main.py").write_text("OTHER = 1")
+    assert plan(up)["optiscaler"] is None
+    (world.decky / "plugins" / updates.FRAMEGEN / "main.py").unlink()
+    assert plan(up)["optiscaler"] is None
+
+
 def test_optiscaler_settings_are_kept_as_a_copy(up, world):
     world.write(world.home / "fgmod/OptiScaler.ini", "mine")
     assert up.start("optiscaler", "1")
@@ -190,6 +209,28 @@ def test_lsfg_profiles_survive_an_update_of_its_plugin(up, world, web):
     assert up.start("lsfg", "0.15") and conf.read_text() == "multiplier = 3"
     up.report([tool("updated", "lsfg", "Decky LSFG-VK", "0.15")])
     assert not plan(up)["lsfg"]
+
+
+def test_lsfg_profiles_survive_a_look_while_decky_replaces_the_plugin(up, world, web):
+    conf = world.write(world.home / ".config/lsfg-vk/conf.toml", "multiplier = 3")
+    home = plugin(world, updates.LSFG, "0.14")
+    plan(up)
+    conf.unlink()
+    (home / "plugin.json").unlink()  # the old version is gone, the new one not there yet
+    assert not plan(up)["lsfg"]
+    plugin(world, updates.LSFG, "0.15")
+    assert plan(up)["lsfg"] and up.start("lsfg", "0.15") and conf.read_text() == "multiplier = 3"
+
+
+def test_lsfg_profiles_are_kept_if_the_player_installs_it_first(up, world, web):
+    conf = world.write(world.home / ".config/lsfg-vk/conf.toml", "multiplier = 3")
+    plugin(world, updates.LSFG, "0.14")
+    plan(up)
+    plugin(world, updates.LSFG, "0.15")
+    conf.write_text("defaults")  # the button in its own panel, before AutoOpt looked again
+    assert plan(up)["lsfg"]  # profiles alone do not prove that the rest is there
+    assert conf.read_text() == "defaults"
+    assert "multiplier = 3" in [path.read_text() for path in world.settings.glob("lsfg-vk*.toml")]
 
 
 def test_lsfg_the_player_removed_does_not_come_back(up, world, web):
@@ -360,6 +401,26 @@ def test_an_error_at_the_last_step_brings_the_old_version_back(rig, apex, monkey
     assert run(rig)["state"] == "failed" and apex.files() == before
 
 
+def test_what_a_cut_off_run_left_is_cleared_away(rig, apex):  # noqa: F811
+    rig.world.write(apex.home / "anr.autoopt-new/half.nrx", "half")
+    rig.world.write(apex.home / "anr.autoopt-old/anr.ini", "older")
+    assert run(rig)["state"] == "updated"
+    files = apex.files()
+    assert not [name for name in files if "autoopt" in name or "half" in name] and files["anr/anr.ini"] == apex.settings
+
+
+@pytest.mark.parametrize("missing", ["anr_package.json", "game/_nvngx.dll"])
+def test_an_incomplete_package_changes_nothing(rig, apex, missing):  # noqa: F811
+    data = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(package())) as full, zipfile.ZipFile(data, "w") as part:
+        for name in full.namelist():
+            if name != missing:
+                part.writestr(name, full.read(name))
+    apex.zip = data.getvalue()
+    before = apex.files()
+    assert run(rig)["state"] == "failed" and apex.files() == before
+
+
 def test_a_full_disk_changes_nothing(rig, apex, monkeypatch):  # noqa: F811
     monkeypatch.setattr(anr_files.shutil, "disk_usage", lambda _: type("Usage", (), {"free": 3}))
     before = apex.files()
@@ -425,6 +486,16 @@ def test_a_download_needs_its_checksum(served, tmp_path):
         asyncio.run(net.download("https://x", tmp_path / "b", SHA))
 
 
+def test_a_download_that_breaks_off_is_a_network_error(tmp_path, monkeypatch):
+    class Opener:
+        def open(self, *_, **__):
+            raise OSError("connection reset")
+
+    monkeypatch.setattr(net.urllib.request, "build_opener", lambda *_: Opener())
+    with pytest.raises(net.NetworkError, match="connection reset"):
+        asyncio.run(net.download("https://x", tmp_path / "a", SHA))
+
+
 def test_a_download_has_a_limit(served, tmp_path, monkeypatch):
     monkeypatch.setattr(net, "MAX_FILE", 3)
     with pytest.raises(net.NetworkError, match="too large"):
@@ -454,3 +525,47 @@ def test_the_switch_stops_it_but_not_the_button(rig, world):  # noqa: F811
 
 def test_attempts_run_out(rig):  # noqa: F811
     assert [asyncio.run(rig.engine.update_start("mako", "2")) for _ in range(4)] == ["yes", "yes", "yes", "no"]
+
+
+# ---------------------------------------------------------------- the calls of the UI, one after the other
+
+
+@pytest.fixture
+def ui(rig):  # noqa: F811
+    """What src/updates.ts calls. Everything crosses Decky as JSON."""
+    backend = Plugin()
+    backend.engine = rig.engine
+
+    def call(name, *args):
+        return json.loads(json.dumps(asyncio.run(getattr(backend, name)(*json.loads(json.dumps(args))))))
+
+    return call
+
+
+def test_a_whole_run_as_the_ui_does_it(ui, rig, world, apex):  # noqa: F811
+    plugin(world, updates.MAKO, "1")
+    plugin(world, updates.LSFG, "0.14")
+    rig.web.routes["eugeniosegala/MAKO"] = [release("eugeniosegala/MAKO", "plugin-v2")]
+    rig.engine.installed = {"1": world.game()}
+    assert ui("update_plan", [updates.LSFG], False) == {"installed": {updates.MAKO: "1"}, "optiscaler": None, "lsfg": False}
+    assert ui("update_start", "mako", "2.2") == "yes"
+    result = ui("update_anr")
+    assert result["state"] == "updated" and apex.files()["_nvngx.dll"] == NEW
+    news = ui("update_report", [tool("updated", version="2.2"), result])
+    assert "Updated: MAKO 2.2, Apex Neural Rendering 0.3.0." in news and f"New: {updates.MAKO} 2." in news
+    shown = ui("get_state")["updates"]
+    assert [(item["id"], item["state"]) for item in shown["tools"]] == [("mako", "current"), ("anr", "current")]
+    offer = ui("update_plugins")
+    assert offer == shown["plugins"] and {"name", "current", "latest", "url", "sha256"} <= set(offer[0])
+
+
+def test_the_switch_in_the_panel(ui, rig, world):  # noqa: F811
+    assert ui("get_state")["settings"]["updates"] is True
+    assert ui("set_toggle", "updates", False)["settings"]["updates"] is False
+    assert Settings(world.settings).updates is False and ui("update_plan", [], False) == {}
+    assert ui("set_toggle", "updates", True)["settings"]["updates"] is True
+    assert "installed" in ui("update_plan", [], False)
+
+
+def test_without_anr_there_is_nothing_to_tell(ui):
+    assert ui("update_anr") is None

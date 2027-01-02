@@ -15,8 +15,8 @@ const HELIX = "HelixSR Manager";
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 /** `plugins`: what each method of each plugin answers. A function gets the arguments. */
-function setup({ plugins = {}, plan = {}, start = () => "yes", anr = null, offers = [], backend = true, loader = {} } = {}) {
-  const state = { asked: [], installs: [], skipped: null, report: null, started: [], toasts: [], timers: [], sent: null };
+function setup({ plugins = {}, plan = {}, start = () => "yes", anr = null, offers = [], backend = true, loader = {}, hurry = false } = {}) {
+  const state = { asked: [], installs: [], skipped: null, report: null, started: [], toasts: [], timers: [], runs: {}, sent: null };
   const call = async (route, ...args) => {
     if (route === "loader/call_plugin_method") {
       const [plugin, method, ...rest] = args;
@@ -49,7 +49,8 @@ function setup({ plugins = {}, plan = {}, start = () => "yes", anr = null, offer
     console: { error: () => undefined },
     setTimeout: (run, ms) => {
       state.timers.push(ms);
-      return ms === 3000 ? setImmediate(run) : 0; // the long ones are limits that must not be reached
+      state.runs[ms] = run;
+      return ms === 3000 || hurry ? setImmediate(run) : 0; // the long ones are limits that must not be reached
     },
     clearTimeout: () => undefined,
     setInterval: (run, ms) => (state.timers.push(ms), 1),
@@ -247,4 +248,27 @@ test("it looks after a minute and then every ten", () => {
   const { watchUpdates, state } = setup();
   watchUpdates()();
   assert.deepEqual(state.timers, [60_000, 600_000]);
+});
+
+test("a plugin that hangs does not hold up the others", async () => {
+  const { syncUpdates, tool } = setup({
+    hurry: true, // its time is up at once
+    plugins: { [MAKO]: { check_mako_installed: () => new Promise(() => undefined) }, [FRAMEGEN]: { run_install_fgmod: { status: "success" } } },
+    plan: { optiscaler: { version: "1", latest: "2", variant: "" } },
+  });
+  await syncUpdates();
+  assert.equal(tool(MAKO).state, "unknown");
+  assert.match(tool(MAKO).note, /did not answer/);
+  assert.equal(tool("optiscaler").state, "updated");
+});
+
+test("news is shown, and silence is not", async () => {
+  for (const [plan, expected] of [[{}, ["news"]], [{ installed: undefined }, []]]) {
+    const { watchUpdates, state } = setup({ plan });
+    watchUpdates();
+    assert.deepEqual(state.toasts, []);
+    state.runs[60_000]();
+    await new Promise(setImmediate);
+    assert.deepEqual(state.toasts, expected);
+  }
 });
