@@ -8,7 +8,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import ai_client, clarity, cores, detector, drivers, fps, menu, native, pace, pairing, patcher, prompt, screen, search, shortcuts
+from . import ai_client, anr_files, clarity, cores, detector, drivers, fps, menu, native, pace, pairing, patcher, prompt, screen, search, shortcuts, updates
 from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
@@ -74,6 +74,7 @@ class Engine:
         self.settings = Settings(settings_dir)
         self.store = GameStore(settings_dir)
         self.backups = patcher.Backups(settings_dir / "backups")
+        self.updates = updates.Updates(home, decky_home, settings_dir)
         self.steam = detector.steam_root(home)
         self.hardware: dict = {}
         self.installed: dict[str, detector.Game] = {}
@@ -168,6 +169,34 @@ class Engine:
         record = self.store.update(appid, **fields)
         await self._notify(record, toast)
         return record
+
+    # ------------------------------------------------------------ updates of the upscalers and frame generators
+
+    async def _playing(self) -> bool:
+        return bool(self._meters) or bool(await asyncio.to_thread(detector.running_games))
+
+    async def update_plan(self, skip: list[str], force: bool) -> dict:
+        """Empty if it is not the time to update anything."""
+        if not force and not (self.settings.updates and self.updates.due(time.time())):
+            return {}
+        if await self._playing():
+            return {"message": "Close your game first. Nothing is updated while you play."} if force else {}
+        return await self.updates.plan(skip, force)
+
+    async def update_anr(self) -> dict | None:
+        """Apex Neural Rendering from its own installer belongs to no plugin."""
+        found = []
+        for game in list(self.installed.values()):
+            scan = await asyncio.to_thread(detector.scan_game, game, self.steam, self.home)
+            if game.install_dir:
+                found += await asyncio.to_thread(anr_files.folders, game.install_dir, scan)
+        return await self.updates.anr(found, self._playing)
+
+    async def update_start(self, tool: str, version: str) -> str:
+        """"yes", "no" (tried too often), or "later", because a game was started in the meantime."""
+        if await self._playing():
+            return "later"
+        return "yes" if await asyncio.to_thread(self.updates.start, tool, version) else "no"
 
     # ------------------------------------------------------------ triggers
 
@@ -1595,5 +1624,6 @@ class Engine:
             "busy": self.busy,
             "measuring": [appid for appid, (task, _, _) in self._meters.items() if not task.done()],
             "fps_problem": self._fps_problem,
+            "updates": self.updates.public(),
             "settings_dir": str(self.settings_dir),
         }

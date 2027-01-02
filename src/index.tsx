@@ -56,6 +56,7 @@ import { syncDrivers } from "./drivers";
 import { watchGames } from "./lifecycle";
 import { watchLimit } from "./limit";
 import { overlayShown, renewOverlay, showOverlay } from "./overlay";
+import { installPlugins, syncUpdates, watchUpdates } from "./updates";
 
 const PROVIDERS: { data: Provider; label: string }[] = [
   { data: "gemini", label: "Gemini" },
@@ -580,6 +581,78 @@ function DriverInfo({ drivers }: { drivers: PluginState["drivers"] }) {
   );
 }
 
+const UPDATE: Record<string, { text: string; color: string }> = {
+  current: { text: "up to date", color: "#59bf40" },
+  available: { text: "new version", color: "#e5b143" },
+  updating: { text: "updating", color: "#66c0f4" },
+  waiting: { text: "waiting", color: "#66c0f4" },
+  failed: { text: "not updated", color: "#e35e5e" },
+  unknown: { text: "not checked", color: "#8b929a" },
+};
+
+function ToolUpdates({ state, toggle, refresh }: { state: PluginState; toggle: (value: boolean) => void; refresh: () => Promise<void> }) {
+  const { checked, tools, plugins, problem } = state.updates;
+  const [busy, setBusy] = useState(false);
+  const [news, setNews] = useState("");
+  const run = async (action: () => Promise<string | void>) => {
+    setBusy(true);
+    setNews("");
+    try {
+      setNews((await action()) || "");
+    } catch (error) {
+      setNews(String(error));
+    }
+    await refresh();
+    setBusy(false);
+  };
+  return (
+    <PanelSection title="Tool Updates">
+      <PanelSectionRow>
+        <ToggleField
+          label="Keep Tools Up to Date"
+          description="Updates your upscalers and frame generators once a day while no game is running. Your settings stay."
+          checked={state.settings.updates}
+          onChange={toggle}
+        />
+      </PanelSectionRow>
+      {(!!tools.length || problem || news) && (
+        <PanelSectionRow>
+          <Field focusable highlightOnFocus childrenLayout="below" label={checked ? `Checked ${new Date(checked * 1000).toLocaleString()}` : "Not checked yet"}>
+            <div style={{ width: "100%", textAlign: "left", fontSize: 12, overflowWrap: "anywhere", lineHeight: 1.45 }}>
+              {tools.map((tool) => (
+                <div key={tool.id}>
+                  {[tool.name, tool.version].filter(Boolean).join(" ")}: <span style={{ color: UPDATE[tool.state]?.color }}>{UPDATE[tool.state]?.text}</span>
+                  {tool.state === "available" && ` ${tool.latest}`}
+                  {tool.note && <div style={{ opacity: 0.8 }}>{tool.note}</div>}
+                </div>
+              ))}
+              {problem && <div style={{ color: "#e5b143" }}>{problem}</div>}
+              {news && <div style={{ marginTop: 4 }}>{news}</div>}
+            </div>
+          </Field>
+        </PanelSectionRow>
+      )}
+      {!!plugins.length && (
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            description={plugins.map((item) => `${item.name} ${item.current} → ${item.latest}`).join(", ")}
+            onClick={() => run(installPlugins)}
+          >
+            {`Install ${plugins.length} Plugin ${plugins.length === 1 ? "Update" : "Updates"}`}
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      <PanelSectionRow>
+        <ButtonItem layout="below" disabled={busy} onClick={() => run(async () => (await syncUpdates(true)) || "Nothing new.")}>
+          {busy ? "Working…" : "Check and Update Now"}
+        </ButtonItem>
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
 function Content() {
   const [state, setState] = useState<PluginState>();
   const [failed, setFailed] = useState("");
@@ -617,7 +690,7 @@ function Content() {
   const { settings, games, hardware } = state;
   const queued = games.filter((g) => g.status === "queued" || g.status === "working").length;
   const game = games.find((g) => g.appid === picked) ?? games.find((g) => g.appid === state.last) ?? games[0];
-  const toggle = async (name: "auto_optimize" | "web_search" | "driver", value: boolean) => {
+  const toggle = async (name: "auto_optimize" | "web_search" | "driver" | "updates", value: boolean) => {
     try {
       setState(await setToggle(name, value));
       if (name === "driver") syncDrivers();
@@ -670,6 +743,8 @@ function Content() {
           <FpsOverlay />
         </PanelSectionRow>
       </PanelSection>
+
+      <ToolUpdates state={state} toggle={(value) => toggle("updates", value)} refresh={refresh} />
 
       <DriverInfo drivers={state.drivers} />
 
@@ -832,6 +907,7 @@ function Content() {
 export default definePlugin(() => {
   const stopWatching = watchGames();
   const stopLimit = watchLimit();
+  const stopUpdates = watchUpdates();
   const listener = addEventListener<[record: GameRecord, toast: string]>(UPDATE_EVENT, (_record, toast) => {
     if (toast) toaster.toast({ title: "AutoOpt AI", body: toast });
     syncDrivers();
@@ -848,6 +924,7 @@ export default definePlugin(() => {
     onDismount() {
       stopWatching();
       stopLimit();
+      stopUpdates();
       removeEventListener(UPDATE_EVENT, listener);
     },
   };

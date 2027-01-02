@@ -43,7 +43,7 @@ There are at most 3 corrections per game, each with its own AI request, and the 
 2. In Decky, turn on **Settings > General > Developer mode**.
 3. Choose **Developer > Install Plugin from ZIP** and pick the file.
 
-To update, do the same again. Your settings are kept. **If Decky hangs at "Installing plugin"** (the update from 1.26.0 to 1.27.0 did that with Decky 4.0.0 and older): restart the device and install the newest version.
+To update, press **Install Plugin Update** under **Tool Updates** when a new version appears, or do the same again. Your settings are kept. **If Decky hangs at "Installing plugin"** (the update from 1.26.0 to 1.27.0 did that with Decky 4.0.0 and older): restart the device and install the newest version.
 
 > Tested with Decky Loader 4.0.0 and a synthetic Steam library, not yet on a physical Steam Deck or another SteamOS PC. Start with one single-player game.
 
@@ -185,6 +185,28 @@ Checked with the files of ANR 0.2.1 and made-up games, not yet with both running
 Limits: AutoOpt cannot see ghosting, it only knows its usual causes. The game's own frame generation is assumed to be 2x unless you choose something else. FSR 4, ANR and HelixSR need a graphics card that can run them; AutoOpt does not install ANR, HelixSR or OptiScaler. HelixSR was checked with the files of its 3.4.1 package and with made-up log lines in its format, not in a running game. The newer upscaler was tested with simulated games and a simulated Steam client, not yet on a physical device. If the number of real frames is unknown (Adaptive or Partitioned mode, MAKO settings changed in the middle of a session, different profiles for battery and charger with an older MAKO or LSFG-VK, OptiScaler's or ANR's frame generation, two generators), the session is not judged until you choose the number.
 
 Sources: [MAKO FG guide](https://github.com/eugeniosegala/MAKO/blob/main/engine/docs/MAKO-FG.md), [XDA's FSR 4 measurements](https://www.xda-developers.com/hacked-fsr4-onto-my-steam-deck-before-valve-could-ship-it-officially/), [NVIDIA's guide for DLSS on Linux](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/gaming.html), [dxvk-nvapi's driver settings](https://github.com/jp7677/dxvk-nvapi/wiki/Passing-driver-settings), [Epic's questions and answers about TSR](https://dev.epicgames.com/documentation/unreal-engine/temporal-super-resolution-frequently-asked-questions-for-unreal-engine).
+
+## Upscalers and frame generators stay up to date
+
+Once a day, while no game is running, AutoOpt looks for new versions and installs them. **Keep Tools Up to Date** switches this off, **Check and Update Now** does it right away. Only tools you already have are updated.
+
+| Tool | How it is updated |
+| --- | --- |
+| MAKO | By itself, through the MAKO plugin or Decky MultiFrameGen. Restart the device once afterwards. |
+| OptiScaler | By itself, through Decky Framegen or Decky MultiFrameGen |
+| FSR4 Injector, ANR FG | By itself, through Decky MultiFrameGen |
+| Decky LSFG-VK | It comes with its plugin. Decky deletes LSFG-VK and its profiles when it replaces the plugin, so AutoOpt keeps a copy, puts the profiles back and installs it again. |
+| Apex Neural Rendering from its own installer | By itself. No plugin looks after it, so AutoOpt replaces its files the way its installer does and keeps `anr.ini`. |
+| HelixSR | You are told. Its setup needs your agreement to NVIDIA's licence, so you start it in its plugin. |
+| The Decky plugins themselves, AutoOpt included | You are told, and one button installs them all. Decky asks you first. |
+
+- MAKO, and the OptiScaler of Decky Framegen, come inside their plugins. A new version arrives with the plugin's update, so press that button when it appears.
+- FSR, DLSS and XeSS files that are part of OptiScaler come with it. The ones a game brings itself are not replaced.
+- A game that already uses OptiScaler keeps its `OptiScaler.ini`. Decky Framegen writes a new template in `~/fgmod`; the old one is saved as `fgmod-OptiScaler.ini` in AutoOpt's settings folder.
+- An update that fails is tried 3 times and then left until the next version. Plugins you froze or disabled in Decky are left out, and so are test versions.
+- AutoOpt's own downloads and the plugin updates have to match the checksum GitHub publishes.
+- Apex Neural Rendering does not say which version it is. If it was installed after the newest release came out, it is left as it is.
+- Checked with the real releases on GitHub, and with Apex Neural Rendering 0.2.0 updated to 0.2.1 in a made-up game folder. The calls to the other plugins follow their published code and were tested with a simulated Decky, not yet on a device.
 
 ## Fewer artifacts
 
@@ -362,6 +384,7 @@ These are enforced in code, whatever the AI answers:
 
 - In launch options, only adds or removes the driver options listed above.
 - Never edits Steam files, `helixsr.ini`, MAKO / LSFG / Vulkan configs, or anything that is not a plain-text settings file. Save games, notes and data shipped with a game are ignored. Of `anr.ini` and `OptiScaler.ini` it only ever changes the one value that lets [MAKO make the frames for ANR](#less-ghosting-with-upscalers-and-frame-generation).
+- Updates of upscalers and frame generators are installed by their own plugins. Only Apex Neural Rendering from its own installer is replaced by AutoOpt, with the game closed.
 - Never writes while the game or its Wine process is running. If one file fails, all files of that game are rolled back.
 - Never touches the install folder of a game with anti-cheat.
 - Never changes resolution, window mode, language, controls, audio or account settings.
@@ -418,6 +441,9 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
 | `py_modules/autoopt/drivers.py` | Driver options and the graphics clock test |
 | `py_modules/autoopt/pace.py` | Console Smoothness: fits the screen's refresh rate to the running game |
+| `py_modules/autoopt/updates.py` | When tools and plugins are updated, and what is new |
+| `py_modules/autoopt/anr_files.py` | New versions of Apex Neural Rendering |
+| `src/updates.ts` | Asks the other plugins to update their tools |
 | `src/drivers.ts` | Writes the driver options into Steam's launch options |
 | `py_modules/autoopt/screen.py` | Pictures of the game and input, through gamescope and X11 |
 | `py_modules/autoopt/menu.py` | The AI in a game's menu, and its rules |

@@ -6,14 +6,17 @@ Decky Loader may be imported (see tests/test_packaging.py).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 MAX_BYTES = 8 * 1024 * 1024
+MAX_FILE = 1024 * 1024 * 1024
 _context: ssl.SSLContext | None = None
 
 
@@ -104,6 +107,32 @@ async def request(
         data = urllib.parse.urlencode(form).encode()
         all_headers["Content-Type"] = "application/x-www-form-urlencoded"
     return await asyncio.to_thread(_send, method, url, all_headers, data, timeout)
+
+
+def _download(url: str, target: Path, sha256: str) -> None:
+    # Redirects are followed: GitHub sends every download to another host, and no key goes along.
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_ssl_context()))
+    request = urllib.request.Request(url, headers={"User-Agent": "AutoOptAI/1.0 (Decky plugin)"})
+    digest, size = hashlib.sha256(), 0
+    try:
+        with opener.open(request, timeout=60) as response, target.open("wb") as handle:
+            while chunk := response.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_FILE:
+                    raise NetworkError("download too large")
+                digest.update(chunk)
+                handle.write(chunk)
+    except NetworkError:
+        raise
+    except Exception as error:
+        raise NetworkError(str(getattr(error, "reason", None) or error)) from None
+    if digest.hexdigest() != sha256:
+        raise NetworkError("the download does not match its checksum")
+
+
+async def download(url: str, target: Path, sha256: str) -> None:
+    """Save a public file. Without the right checksum it raises, and the file must not be used."""
+    await asyncio.to_thread(_download, url, target, sha256)
 
 
 async def request_json(method: str, url: str, **kwargs):

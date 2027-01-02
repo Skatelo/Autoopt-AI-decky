@@ -34,7 +34,7 @@ class Plugin:
         return self.engine.state()
 
     async def set_toggle(self, name: str, value: bool) -> dict:
-        if name in ("auto_optimize", "web_search", "driver"):
+        if name in ("auto_optimize", "web_search", "driver", "updates"):
             setattr(self.engine.settings, name, bool(value))
             self.engine.settings.save()
         if name == "driver" and not value:
@@ -133,6 +133,21 @@ class Plugin:
 
     async def driver_written(self, appid: str, current: str) -> None:
         await self.engine.driver_written(str(appid), str(current))
+
+    async def update_plan(self, skip: list[str], force: bool) -> dict:
+        return await self.engine.update_plan([str(name) for name in skip], bool(force))
+
+    async def update_anr(self) -> dict | None:
+        return await self.engine.update_anr()
+
+    async def update_start(self, tool: str, version: str) -> str:
+        return await self.engine.update_start(str(tool), str(version))
+
+    async def update_report(self, tools: list[dict]) -> str:
+        return self.engine.updates.report(tools)
+
+    async def update_plugins(self) -> list[dict]:
+        return self.engine.updates.before_plugins()
 
     async def menu_start(self, appid: str) -> dict:
         return await self.engine.menu_start(str(appid))

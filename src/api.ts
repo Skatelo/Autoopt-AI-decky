@@ -103,6 +103,7 @@ export interface PluginState {
     auto_optimize: boolean;
     web_search: boolean;
     driver: boolean;
+    updates: boolean;
     provider: Provider;
     search_provider: SearchProvider;
     models: Partial<Record<Provider, string>>;
@@ -123,7 +124,35 @@ export interface PluginState {
   busy: string;
   measuring: string[];
   fps_problem: string;
+  /** `checked` is in seconds. */
+  updates: { checked: number; tools: ToolUpdate[]; plugins: PluginUpdate[]; problem: string };
   settings_dir: string;
+}
+
+/** An upscaler or frame generator. */
+export interface ToolUpdate {
+  id: string;
+  name: string;
+  version: string;
+  latest: string;
+  state: "current" | "available" | "updated" | "updating" | "waiting" | "failed" | "unknown";
+  note: string;
+}
+
+/** A new version of a Decky plugin. */
+export interface PluginUpdate {
+  name: string;
+  current: string;
+  latest: string;
+  url: string;
+  sha256: string;
+}
+
+export interface UpdatePlan {
+  /** Plugins and their versions. */
+  installed: Record<string, string>;
+  optiscaler: { version: string; latest: string; variant: string } | null;
+  lsfg: boolean;
 }
 
 export interface KeyForm {
@@ -161,7 +190,7 @@ export interface Live {
 }
 
 export const getState = callable<[], PluginState>("get_state");
-export const setToggle = callable<[name: "auto_optimize" | "web_search" | "driver", value: boolean], PluginState>("set_toggle");
+export const setToggle = callable<[name: "auto_optimize" | "web_search" | "driver" | "updates", value: boolean], PluginState>("set_toggle");
 export const saveKeys = callable<[form: KeyForm], Result>("save_keys");
 export const forgetKey = callable<[kind: "ai" | "search", provider: string], Result>("forget_key");
 export const testConnection = callable<[], Result>("test_connection");
@@ -176,6 +205,11 @@ export const driverNews = callable<[], string>("driver_news");
 export const driverJobs = callable<[], string[]>("driver_jobs");
 export const driverOptions = callable<[appid: string, current: string], string>("driver_options");
 export const driverWritten = callable<[appid: string, current: string], void>("driver_written");
+export const updatePlan = callable<[skip: Array<string>, force: boolean], Partial<UpdatePlan> & { message?: string }>("update_plan");
+export const updateStart = callable<[tool: string, version: string], "yes" | "no" | "later">("update_start");
+export const updateAnr = callable<[], ToolUpdate | null>("update_anr");
+export const updateReport = callable<[tools: ToolUpdate[]], string>("update_report");
+export const updatePlugins = callable<[], PluginUpdate[]>("update_plugins");
 export const menuStart = callable<[appid: string], Result>("menu_start");
 export const menuStop = callable<[], void>("menu_stop");
 export const setFramegen = callable<[appid: string, multiplier: number], Result>("set_framegen");
