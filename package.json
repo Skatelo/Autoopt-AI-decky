@@ -1,6 +1,6 @@
 {
   "name": "autoopt-ai",
-  "version": "1.26.0",
+  "version": "1.27.0",
   "description": "Zero-touch AI graphics config optimizer for SteamOS",
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "watch": "rollup -c -w",
     "typecheck": "tsc --noEmit",
     "test": "python3 -B -m pytest -q",
-    "test:ui": "node --test tests/drivers.test.mjs",
+    "test:ui": "node --test tests/drivers.test.mjs tests/limit.test.mjs",
     "package": "python3 scripts/package.py"
   },
   "keywords": [

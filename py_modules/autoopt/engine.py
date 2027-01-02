@@ -92,6 +92,9 @@ class Engine:
         self._trial: drivers.Trial | None = None
         self._pacing: dict[str, tuple[asyncio.Task, pace.Matcher]] = {}  # the running game the screen follows
         self._pace_problem = ""
+        self._steam: tuple[int, bool] | None = None  # the Frame Limit or refresh rate that the player set in Steam
+        self._crashed = False  # the screen was released, but gamescope does not have Steam's setting again yet
+        self._fitting = asyncio.Lock()  # the panel and the watcher may both change whom the screen follows
         self._seen: dict[str, list[str]] = {}  # frame generation in the running games, at every look
         self._logs: dict[str, tuple[list[Path], list[Path], list[int]]] = {}  # where ANR and HelixSR write their logs, and the shown frames per real one they told
         self._drivers_checked = asyncio.Event()
@@ -725,6 +728,8 @@ class Engine:
             return  # the last correction is not in the game's menu yet, so this says nothing new
         meter, (wanted, top) = self._meter(record).real(multiplier), self._goal(record, multiplier)
         verdict, tunes = fps.judge(meter, wanted, top), record.get("tunes", 0)
+        if verdict in ("slow", "cpu") and record.get("pace") and self._meter(record).average >= 0.9 * record.get("limit", 0) > 0:
+            return  # as fast as the player's own limit lets it be, so plainer graphics would gain nothing
         if verdict and await self._try_upgrade(appid, record, meter, wanted, verdict):
             return
         if multiplier > 1 and verdict == "fast":
@@ -823,13 +828,16 @@ class Engine:
     async def watch_fps(self) -> None:
         running = await asyncio.to_thread(detector.running_games)
         await self._fit_screen(running)
+        await self._give_back()
         for appid in self._meters.keys() - running:
             await self._stop_measuring(appid)
             await self._check_start(appid)
             await self._after_play(appid)
         load = await asyncio.to_thread(detector.gpu_busy) if self._meters or self._pacing else None
-        for _, matcher in self._pacing.values():
+        for appid, (_, matcher) in self._pacing.items():
             matcher.busy(load)
+            # For the verdict after the game, when Steam may show another profile's limit.
+            self.store.games[appid]["limit"] = 0 if matcher.by == pace.GAME else matcher.chosen
         for _, meter, _ in self._meters.values():
             meter.add_load(load)
         for appid, (_, meter, _) in self._meters.items():
@@ -1194,14 +1202,52 @@ class Engine:
         done = "Your screen now follows this game's FPS while you play." if on else "Your screen is back to its normal refresh rate."
         return {"ok": True, "message": f"Saved. {done}"}
 
+    async def set_pace_by(self, appid: str, by: int) -> dict:
+        """What the screen follows: the game and Steam's Frame Limit, or only one of them."""
+        if by not in (pace.BOTH, pace.GAME, pace.STEAM) or appid not in self.store.games:
+            return {"ok": False, "message": "This is not possible"}
+        await self._set(appid, pace_by=by)
+        self._tell_pace()
+        return {"ok": True, "message": "Saved. It works at once."}
+
+    async def steam_limit(self, fps_: int, limits: bool) -> None:
+        """Steam's own setting has changed. Below 0: this Steam version does not tell it."""
+        self._steam = (fps_, limits) if 0 <= fps_ < 1000 else None
+        self._tell_pace()
+        await self._give_back()
+
+    def _tell_pace(self) -> None:
+        for appid, (_, matcher) in self._pacing.items():
+            matcher.choose(self._steam, self.store.games.get(appid, {}).get("pace_by", pace.BOTH))
+
+    async def _give_back(self) -> None:
+        """After a crash, as soon as Steam's setting is known. Again at the next look if it did not work."""
+        if self._crashed and self._steam:
+            self._crashed = not await self._release()
+
+    async def _release(self) -> bool:
+        """Does gamescope have Steam's setting now?"""
+        steam = self._steam
+        try:
+            await pace.release(steam)
+        except (fps.Unavailable, OSError):
+            return False  # no Game Mode, so the screen is not fitted either
+        for _, matcher in self._pacing.values():
+            matcher.stale = True  # this was the last request now, not theirs
+        return steam is not None and steam == self._steam
+
     async def _fit_screen(self, running: set[str]) -> None:
+        async with self._fitting:
+            await self._fit(running)
+
+    async def _fit(self, running: set[str]) -> None:
         """Console Smoothness works while exactly one game runs. Otherwise nobody knows whom the screen should follow."""
         wanted = {appid for appid in running & self.installed.keys() if self.store.games.get(appid, {}).get("pace")} if len(running) == 1 else set()
         for appid, (task, _) in list(self._pacing.items()):
             if appid not in wanted or task.done():
-                del self._pacing[appid]
                 task.cancel()
                 problem = (await asyncio.gather(task, return_exceptions=True))[0]
+                del self._pacing[appid]  # only now: until its end it has to hear what Steam's setting is
                 if isinstance(problem, Exception):
                     known = isinstance(problem, fps.Unavailable)
                     text = f"{problem}." if known else "SteamOS stopped reporting frames. AutoOpt tries again."
@@ -1213,16 +1259,15 @@ class Engine:
             self._fitted.touch()
             matcher = pace.Matcher()
             self._pacing[appid] = asyncio.create_task(pace.follow(appid, matcher)), matcher
+            self._tell_pace()
 
     async def release_screen(self) -> None:
         """Back to the normal refresh rate, also after a crash."""
-        await self._fit_screen(set())
-        if self._fitted.exists():
-            try:
-                await pace.release()
-            except (fps.Unavailable, OSError):
-                pass  # no Game Mode, so the screen is not fitted either
-            self._fitted.unlink(missing_ok=True)
+        async with self._fitting:
+            await self._fit(set())
+            if self._fitted.exists():
+                self._crashed = not await self._release()
+                self._fitted.unlink(missing_ok=True)
 
     async def live(self) -> dict:
         """The running game as it is now, for the panel. This is the proof that Console Smoothness works, or that it does not."""
@@ -1378,7 +1423,7 @@ class Engine:
                 self._log.warning("Restore %s: %s", appid, problem)
             self._waiting.pop(appid, None)
             self.store.games.setdefault(appid, {"appid": appid})["rolled_back"] = True  # only a manual run may undo this
-            self.store.games[appid].update(driver=[], clock=None, upgrade={}, upgrade_choice=AUTO, artifact=0, pace=False, **_NO_COMPARISON)
+            self.store.games[appid].update(driver=[], clock=None, upgrade={}, upgrade_choice=AUTO, artifact=0, pace=False, pace_by=pace.BOTH, **_NO_COMPARISON)
             if problems:
                 message = f"Restored {len(restored)} files, {len(problems)} failed. {problems[0]}"
                 await self._set(appid, status="error", message=message, retry_at=0)

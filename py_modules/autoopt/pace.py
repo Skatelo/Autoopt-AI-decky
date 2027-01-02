@@ -1,4 +1,4 @@
-"""Console Smoothness: the screen follows the game, so every frame stays on it equally long. No FPS limit is set.
+"""Console Smoothness: the screen follows the game, so every frame stays on it equally long. It sets no FPS limit of its own.
 
 A game with 52 FPS on a 90 Hz screen looks uneven, because some frames stay for one refresh and others for two. Limiters
 solve that by slowing the game down to 45. Here the screen changes instead: gamescope, SteamOS's compositor, can switch the
@@ -11,6 +11,9 @@ LSFG-VK, MAKO or OptiScaler, and no number of generated frames has to be known.
 Without V-Sync, a game can also finish more frames than the screen shows, and the rest is lost. Motion is steadiest when the
 screen runs as fast as the frames come in: slower loses frames, faster shows some twice. gamescope does not tell how many come
 in, but one of its threads wakes up for each of them, and Linux counts that.
+
+Steam's Frame Limit uses the same request, and gamescope only knows the last one. So each request also has to say what the
+player set there, or the limit would be gone. BOTH keeps the limit as the upper end and follows the game below it.
 """
 from __future__ import annotations
 
@@ -49,6 +52,8 @@ _SET_REFRESH = 1  # gamescope_control.set_app_target_refresh_cycle
 _VRR = 4  # flag of a display
 _INTERNAL, _SWITCH, _ONLY_REFRESH = 1, 2, 4
 
+BOTH, GAME, STEAM = 0, 1, 2  # what the screen follows, chosen by the player
+
 
 def targets(rates: list[int]) -> list[int]:
     """Every FPS that one of the refresh rates can show evenly."""
@@ -72,12 +77,26 @@ class Matcher:
     """Frames go in, the target for the screen comes out. 0: its normal refresh rate."""
 
     def __init__(self, rates: list[int] | None = None):
+        self.steam: tuple[int, bool] | None = None  # FPS, and whether they are a limit or only a refresh rate. None: Steam does not tell
+        self.by, self.vrr = BOTH, False
         self.show(rates or [])
+
+    def choose(self, steam: tuple[int, bool] | None, by: int) -> None:
+        """What the player set in Steam, and what the screen shall follow."""
+        if (steam, by) != (self.steam, self.by):
+            self.steam, self.by = steam, by
+            self.show(self.rates, self.vrr)
 
     def show(self, rates: list[int], vrr: bool = False) -> None:
         """Another screen, or the first one."""
         self.rates, self.vrr = sorted(rates), vrr
-        self.found, self.top = targets(self.rates), max(self.rates, default=0)
+        fps, limits = self.steam or (0, False)
+        self.chosen = fps if fps and (not self.rates or fps < self.rates[-1]) else 0  # the highest value means that the player limits nothing
+        self.end = self.chosen if self.by == BOTH else 0  # no faster than this
+        self.capped = bool(self.end) and limits  # Steam's limiter stays on, and the game waits for it
+        self.top = self.end or max(self.rates, default=0)
+        self.found = targets(self.rates)
+        self.stale = True  # nobody knows what gamescope was asked last
         self.target, self.back = 0, 0  # back: where to return if a faster rate does not work out
         self.wait, self.step = FIRST_WAIT, STEP
         self.need, self.before, self.share, self.had = CLOSE, 0, 0.0, 0.0  # before: the target that looked a little too fast. share: how many of its refreshes brought a new frame. had: the frames per second before a look at a faster one
@@ -106,6 +125,14 @@ class Matcher:
         while now - self.counts[0][0] > WINDOW:
             self.counts.popleft()
 
+    def _hz(self) -> int:
+        """The screen's refresh rate now."""
+        return refresh(self.target or self.end, self.rates)
+
+    def _most(self) -> int:
+        """How many frames per second can get on the screen now."""
+        return self.end if self.capped and not self.target else self._hz()
+
     def _incoming(self, rate: float) -> float:
         """Frames per second that the game hands in. At least those on the screen, and the same if nobody counts."""
         if not self.counts or self.counts[-1][0] - self.counts[0][0] < 1:
@@ -114,7 +141,7 @@ class Matcher:
         speeds = sorted((total - before) / (now - then) for (then, before), (now, total) in zip(looks, looks[1:]))
         speeds = speeds[len(speeds) // 4:len(speeds) - len(speeds) // 4]  # the thread also wakes up for nothing at times, mostly in single looks
         counted = sum(speeds) / len(speeds)
-        if rate < SEEN * min(counted / self.others, refresh(self.target, self.rates)) or counted < 0.9 * self.others * rate:
+        if rate < SEEN * min(counted / self.others, self._most()) or counted < 0.9 * self.others * rate:
             self.others = max(1.0, counted / rate)
         return max(rate, counted / self.others)
 
@@ -127,9 +154,19 @@ class Matcher:
         ordered = sorted(self.frames)
         return 1000 * len(ordered) / (sum(ordered[:-1]) + ordered[len(ordered) // 2])
 
+    def _beyond(self) -> bool:
+        """Has the game been faster than the player wants for half a second? Possible where each frame has several refreshes."""
+        spent = frames = 0
+        for ms in reversed(self.recent):
+            spent, frames = spent + ms, frames + 1
+            if spent >= 500:
+                return 1000 * frames / spent > 1.05 * self.end
+        return False
+
     def _off_beat(self) -> float:
         """Share of the frames that stay for other times than one, two or more whole refreshes. Only VRR that is switched on can do that."""
-        refreshes = [ms * refresh(self.target, self.rates) / 1000 for ms in self.frames]
+        hz = self._hz()
+        refreshes = [ms * hz / 1000 for ms in self.frames]
         return sum(abs(count - round(count)) > 0.08 for count in refreshes) / len(refreshes)
 
     def _settled(self) -> bool:
@@ -147,7 +184,7 @@ class Matcher:
             return near  # several refreshes per frame: nothing waits for the screen, so the closest one is best
         # Just below it. Much lower would look as even in numbers, but without V-Sync the frames in between are skipped, and motion jumps.
         below = max((target for target in self.found if target <= 0.99 * rate), default=0)
-        return below if below >= 0.9 * rate and refresh(below, self.rates) < self.top else 0
+        return below if below >= 0.9 * rate and (self.end or refresh(below, self.rates) < self.top) else 0
 
     def _go(self, target: int, now: float, back: int = 0) -> int:
         self.target, self.back, self.told = target, back, False
@@ -157,6 +194,10 @@ class Matcher:
         return target
 
     def decide(self, now: float) -> int:
+        if self.by == STEAM:
+            return 0
+        if self.end and self.target and self._beyond():
+            return self._go(0, now)  # at once, the limit comes first
         if self.changed is None:
             self.changed = now
         if now - self.changed < SETTLE:
@@ -174,7 +215,7 @@ class Matcher:
             return self._go(0, now) if self.target else 0
         rate, target = self._rate(), self.target or self.top
         full, incoming = sum(self.frames) >= 0.95 * WINDOW * 1000, self._incoming(rate)
-        skips = self.target > 0 and refresh(target, self.rates) == target and incoming > FASTER * target and now >= self.doubt
+        skips = self.target > 0 and self._most() == target and incoming > FASTER * target and now >= self.doubt
         self.more = (self.more or now) if skips else None
         if skips and now - self.more >= 1:
             return self._jump(now, rate, incoming)
@@ -216,7 +257,7 @@ class Matcher:
         self.held = self.held or now
         if self.tried is not None and self.load <= self.tried - LIGHTER:
             self.wait, self.tried = FIRST_WAIT, None
-        if refresh(target, self.rates) == target and now - self.held >= self.wait:
+        if self._most() == target and now - self.held >= self.wait:
             return self._climb(now, incoming)
         return self.target
 
@@ -235,8 +276,22 @@ class Matcher:
         higher = min((item for item in self.found if item >= max((1 + self.step) * self.target, 0.98 * incoming * skips)), default=self.top)
         return self._go(0 if higher >= self.top else higher, now, self.target)
 
+    def request(self) -> tuple[int, bool]:
+        """For gamescope: FPS that its refresh rate shall fit, and whether they are a limit too."""
+        if self.by == STEAM or self.end and not self.target:
+            return self.steam or (0, False)
+        # Where each frame has several refreshes, a limit to the target would hold the game there, and nobody would see that it got faster.
+        return (self._hz(), True) if self.capped else (self.target, False)
+
+    def lifts(self) -> bool:
+        """Is a limit in the way that the player does not want here?"""
+        return self.by == GAME and self.chosen > 0
+
     def state(self) -> tuple[str, str]:
         """For the panel: a word and the numbers behind it."""
+        if self.by == STEAM and not self.chosen:
+            return ("Nothing to follow", "Steam's Frame Limit is off or at its highest value. Lower it in Steam's Performance tab, or let the screen follow the game.") if self.steam else (
+                "Not possible", "Steam does not say here how its Frame Limit is set. Let the screen follow the game instead.")
         if not self.recent:
             return "Looking", "AutoOpt is fitting the screen to the game."
         share, rate = even(list(self.recent)), 1000 * len(self.recent) / sum(self.recent)
@@ -247,10 +302,21 @@ class Matcher:
             return ("Working" if share >= EVEN else "Uneven here"), f"{numbers} This screen supports VRR. Keep that on in Steam's display settings, so that it follows the game by itself."
         if len(self.rates) < 2:
             return ("Working" if share >= EVEN else "Uneven here"), f"{numbers} This screen has one fixed refresh rate here, so it cannot follow the game. It is even when the game reaches that rate."
-        hz = refresh(self.target, self.rates)
-        text = f"The screen runs at {hz} Hz for {rate:.0f} FPS, no FPS limit is set. {numbers}"
+        hz = refresh(self.request()[0], self.rates)
+        limit = f"Steam's Frame Limit of {self.chosen}"
+        if self.by == STEAM and self.steam[1]:
+            text = f"{limit} sets the pace. The screen runs at {hz} Hz for {rate:.0f} FPS. {numbers}"
+        elif self.by == STEAM:
+            text = f"The screen stays at the {hz} Hz set in Steam, for {rate:.0f} FPS. {numbers}"
+        elif self.capped:
+            text = f"The screen runs at {hz} Hz for {rate:.0f} FPS, within {limit}. {numbers}"
+        else:
+            lifted = f", and {limit} is off while you play" if self.lifts() and self.steam[1] else ""
+            text = f"The screen runs at {hz} Hz for {rate:.0f} FPS, no FPS limit is set{lifted}. {numbers}"
         if share >= EVEN:
             return "Working", text
+        if self.by == STEAM:
+            return "Uneven here", f"{text} The game does not keep up with it. Choose a lower one, or let the screen follow both."
         if not self.target and rate < 0.97 * self.top:
             return "Uneven here", f"{text} This screen has no refresh rate for that. Lower graphics would help."
         return "Adjusting", text
@@ -277,10 +343,10 @@ def _handed_in(counter: Path) -> int | None:
 
 async def follow(appid: str, matcher: Matcher, runtime: Path | None = None) -> None:
     """Keep the screen fitted to the game until this is cancelled. Then the screen gets its normal refresh rate back."""
-    asked, told, looked = 0, 0.0, 0.0
+    asked, told, looked, sent = (0, False), 0.0, 0.0, False  # asked: None if it has to be said again
     reader, writer = await fps.connect(runtime)
-    counter = await asyncio.to_thread(_counter, writer)
     try:
+        counter = await asyncio.to_thread(_counter, writer)
         ask = fps.request_stats(appid)
         writer.write(ask)
         while True:
@@ -289,7 +355,6 @@ async def follow(appid: str, matcher: Matcher, runtime: Path | None = None) -> N
                 continue
             if isinstance(event, tuple):
                 matcher.show(event[1], bool(event[0] & _VRR))
-                asked, told = 0, 0.0
                 continue
             writer.write(ask)
             matcher.add(event)
@@ -298,27 +363,33 @@ async def follow(appid: str, matcher: Matcher, runtime: Path | None = None) -> N
                 looked, total = now, _handed_in(counter)
                 if total is not None:
                     matcher.count(now, total)
-            target = matcher.decide(now)
-            if target != asked or target and now - told > REPEAT:
-                asked, told = target, now
-                writer.write(_target(target))
+            matcher.decide(now)
+            wanted = matcher.request()
+            if matcher.stale:  # as long as nothing was sent, what Steam asked for is still in place
+                asked, matcher.stale = None if sent else wanted, False
+            if wanted != asked or (matcher.target or matcher.lifts()) and now - told > REPEAT:
+                asked, told, sent = wanted, now, True
+                writer.write(_target(*wanted))
     finally:
         try:
-            writer.write(_target(0))
+            if sent:
+                writer.write(_target(*matcher.steam or (0, False)))
             await asyncio.wait_for(writer.drain(), 1)
         except (OSError, asyncio.TimeoutError):
             pass
         writer.close()
 
 
-async def release(runtime: Path | None = None) -> None:
-    """After a crash: the normal refresh rate again."""
+async def release(steam: tuple[int, bool] | None = None, runtime: Path | None = None) -> None:
+    """After a crash: what the player set in Steam, or else the normal refresh rate."""
     _, writer = await fps.connect(runtime)
-    writer.write(_target(0))
-    await writer.drain()
-    writer.close()
+    try:
+        writer.write(_target(*steam or (0, False)))
+        await writer.drain()
+    finally:
+        writer.close()
 
 
-def _target(target: int) -> bytes:
+def _target(target: int, limits: bool) -> bytes:
     """For the built-in screen and for an external one. Only one of them is in use."""
-    return b"".join(fps.control(_SET_REFRESH, target, screen | _SWITCH | _ONLY_REFRESH) for screen in (_INTERNAL, 0))
+    return b"".join(fps.control(_SET_REFRESH, target, screen | _SWITCH | _ONLY_REFRESH * (not limits)) for screen in (_INTERNAL, 0))

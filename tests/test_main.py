@@ -1,9 +1,11 @@
 import asyncio
 import logging
+import re
+from pathlib import Path
 
 import pytest
 
-from autoopt import ai_client, drivers, net
+from autoopt import ai_client, drivers, net, pace
 from autoopt.engine import Engine
 from autoopt.store import Settings
 from main import Plugin
@@ -83,6 +85,27 @@ def test_the_choice_of_the_upscaler_reaches_the_engine(plugin):
 def test_what_looks_wrong_reaches_the_engine(plugin):
     plugin.engine.store.update("5", name="x", status="optimized")
     assert asyncio.run(plugin.set_artifact(5, 4))["ok"] and plugin.engine.store.games["5"]["artifact"] == 4
+
+
+def test_what_the_screen_follows_and_steams_limit_reach_the_engine(plugin):
+    engine = plugin.engine
+    assert not asyncio.run(plugin.set_pace_by(5, pace.GAME))["ok"]  # unknown game
+    engine.store.update("5", name="x", status="optimized")
+    for by in (pace.GAME, pace.STEAM, pace.BOTH):
+        assert asyncio.run(plugin.set_pace_by(5, by))["ok"]
+        shown = next(game for game in asyncio.run(plugin.get_state())["games"] if game["appid"] == "5")
+        assert shown["pace_by"] == by  # the panel shows it again
+    asyncio.run(plugin.set_pace_by(5, pace.STEAM))
+    again = Engine(home=engine.home, decky_home=engine.decky_home, settings_dir=engine.settings_dir, emit=None, log=logging.getLogger("decky"))
+    assert again.store.games["5"]["pace_by"] == pace.STEAM  # after a restart
+    for told, known in (((60, True), (60, True)), ((50, False), (50, False)), ((-1, False), None)):
+        asyncio.run(plugin.steam_limit(*told))
+        assert engine._steam == known
+
+
+def test_everything_the_panel_calls_exists():
+    names = re.findall(r'callable<.*>\("(\w+)"\)', (Path(__file__).parents[1] / "src/api.ts").read_text())
+    assert {"set_pace_by", "steam_limit", "live"} <= set(names) and not [name for name in names if not hasattr(Plugin, name)]
 
 
 def test_driver_news_reach_the_ui_once(plugin):

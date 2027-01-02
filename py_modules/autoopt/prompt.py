@@ -224,7 +224,7 @@ def paced(context: Context) -> str:
     sync = "" if context.layered else " and V-Sync on"
     return (
         "CONSOLE SMOOTHNESS: the player wants a game that feels like on a console. AutoOpt makes the screen's refresh rate follow the FPS, "
-        "without any limit. So steady FPS count more than high ones: lower first what causes sudden dips and heavy scenes, and spend the rest "
+        "without a limit of its own. So steady FPS count more than high ones: lower first what causes sudden dips and heavy scenes, and spend the rest "
         f"on better graphics. Switch the game's own FPS limit off{sync}. Search the web also for "
         "this game's known fixes against uneven frame pacing, stutter and input lag, and use those that fit this machine."
     )

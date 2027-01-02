@@ -194,7 +194,7 @@ Sources: [OptiScaler's wiki](https://github.com/optiscaler/OptiScaler/wiki), [MA
 
 ## Console Smoothness
 
-On a console, a game feels smooth because every frame stays on the screen equally long. At 52 FPS on a 90 Hz screen that is impossible: some frames stay for one refresh and others for two. Limiters solve this by slowing the game down to 45. **Console Smoothness changes the screen instead and sets no FPS limit.**
+On a console, a game feels smooth because every frame stays on the screen equally long. At 52 FPS on a 90 Hz screen that is impossible: some frames stay for one refresh and others for two. Limiters solve this by slowing the game down to 45. **Console Smoothness changes the screen instead. It sets no FPS limit of its own, and it works together with Steam's Frame Limit.**
 
 1. **The refresh rate follows the FPS.** At 52 FPS the screen runs at 52 Hz. At 41 FPS it runs at 82 Hz, so every frame stays for two refreshes. When a scene gets heavier or lighter, AutoOpt goes along after a few seconds.
 2. **Generated frames count like real ones.** AutoOpt measures the frames that reach the screen. So it works with the frame generation of FSR, XeSS and DLSS, with HelixSR, Apex Neural Rendering (ANR), OptiScaler, LSFG-VK and MAKO, at any number of frames and with any upscaler, without setting anything.
@@ -203,7 +203,17 @@ On a console, a game feels smooth because every frame stays on the screen equall
 5. **It stays calm.** A game that waits for the screen cannot show that it could be faster. So AutoOpt briefly tries a slightly faster rate: after 3 seconds, then less and less often, down to about once a minute. If the graphics card suddenly has less to do, it looks right away.
 6. **Steadier graphics.** The AI lowers first what causes sudden dips, and it searches the web for known fixes against uneven pacing and input lag in this game.
 
-It works at once in a running game and ends with it. Without frame generation, switch V-Sync on in the game's menu for the smoothest picture; in Direct3D 9 to 11 games AutoOpt does it from the next start, if **Tune Graphics Driver** is on and no frame generator is used. With frame generation, both settings work. V-Sync can add input lag, according to [AMD](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/docs/techniques/frame-interpolation-swap-chain.md) up to one refresh, and according to [NVIDIA](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_G.md) much more if more frames are generated than the screen can show. Leave Steam's **Frame Limit** off.
+It works at once in a running game and ends with it. Without frame generation, switch V-Sync on in the game's menu for the smoothest picture; in Direct3D 9 to 11 games AutoOpt does it from the next start, if **Tune Graphics Driver** is on and no frame generator is used. With frame generation, both settings work. V-Sync can add input lag, according to [AMD](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/docs/techniques/frame-interpolation-swap-chain.md) up to one refresh, and according to [NVIDIA](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_G.md) much more if more frames are generated than the screen can show.
+
+**Steam's Frame Limit.** With **Smoothness Follows** you choose what the screen goes by. It works at once, and each game keeps its own choice:
+
+| Smoothness Follows | What happens |
+|---|---|
+| Game + Steam's Frame Limit (default) | The limit you set in Steam's Performance tab stays on. While the game reaches it, the screen stays there. When the game runs slower, the screen follows the game. |
+| Only the game's FPS | The screen follows the game, also above the limit. Steam's Frame Limit is off while you play and comes back when the game ends. |
+| Only Steam's Frame Limit | The screen stays at the limit, even if the game runs slower. |
+
+If Steam's Frame Limit is off or at its highest value, the first two do the same. If you chose **Disable Frame Limit** in Steam, the refresh rate you set there takes its place. AutoOpt reads Steam's setting and never changes it. Up to version 1.26, Console Smoothness switched the limit off without saying so, because gamescope only keeps the last request it gets.
 
 **See whether it works.** Open this panel over the running game. **Live Check** at the top shows the FPS, the refresh rate and how many frames stay equally long:
 
@@ -231,7 +241,9 @@ Each number is the average of 3 runs of about a minute. A frame counts as even i
 
 - It needs Game Mode and a screen whose refresh rate SteamOS can change: the Steam Deck LCD (40 to 60 Hz) and OLED (45 to 90 Hz). Most external screens and many other handhelds have a fixed rate or VRR. With VRR, the screen follows the game by itself. AutoOpt notices that and does nothing, so leave VRR on.
 - Below 45 FPS on the OLED and 40 on the LCD, frames need two or more refreshes each. That is better than before, but not perfect. Frame generation that lifts the game above that helps.
-- No limit is set, but the screen stays just below the game's speed. In the tests, up to 3% fewer frames were shown with V-Sync on, and 7 to 10% fewer with frame generation and V-Sync off. After the game suddenly got faster, the screen caught up within 5 seconds in 8 of 9 test runs. The other one took 23.
+- Where a frame needs several refreshes, the game can get above Steam's Frame Limit for about half a second when it suddenly gets faster. AutoOpt then brings the limit back.
+- AutoOpt reads Steam's Frame Limit from settings that Valve does not document. If a Steam version does not tell it, the screen follows the game alone, and that switches the limit off.
+- AutoOpt sets no limit, but the screen stays just below the game's speed. In the tests, up to 3% fewer frames were shown with V-Sync on, and 7 to 10% fewer with frame generation and V-Sync off. After the game suddenly got faster, the screen caught up within 5 seconds in 8 of 9 test runs. The other one took 23. With Steam's Frame Limit at 60, getting back to 60 FPS took roughly 5 to 15 seconds.
 - It cannot remove stutter from loading or from building shaders.
 - Nothing was tested on a physical device yet.
 

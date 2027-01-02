@@ -36,14 +36,17 @@ class Game:
         self.matcher, self.sync, self.noise, self.generated = pace.Matcher(screen), sync, noise, generated
         self.now, self.ready, self.shown, self.random, self.load = 0.0, 0.0, 0.0, random.Random(3), load
         self.changes, self.frames, self.asked = [], [], 0.0
-        self.wrong, self.extra = random.Random(5), 0
+        self.wrong, self.extra, self.tick = random.Random(5), 0, 0
 
     def play(self, rate, seconds):
         """Returns the share of even frames and the FPS on the screen, both for the second half."""
         end, begin, worked = self.now + seconds, self.now, 0.0
         waiting, rows = [], []
         while self.now < end:
-            self.now += 1 / pace.refresh(self.matcher.target, self.matcher.rates)
+            fps_, limits = self.matcher.request()
+            hz = pace.refresh(fps_, self.matcher.rates)
+            self.now += 1 / hz
+            self.tick += 1
             while self.ready <= self.now and len(waiting) < 2:  # a game works ahead by two frames at most
                 waiting.append(self.ready)
                 self.handed += 1
@@ -52,9 +55,9 @@ class Game:
                 work = getattr(self, "work", 1 / rate)
                 worked += work
                 self.ready = max(self.ready, self.now - 1 / 45) + work
-            if waiting:
+            if waiting and not (limits and self.tick % max(1, hz // fps_)):  # gamescope's limiter takes a frame only every few refreshes, and in turn
                 self.handed += self.overlay
-                if not self.sync:
+                if not self.sync and not limits:
                     self.lost += len(waiting) - 1
                     del waiting[:-1]  # only the newest one is shown
                 waiting.pop(0)
@@ -672,18 +675,20 @@ def test_a_refused_request_is_an_error():
         asyncio.run(go())
 
 
-def test_the_normal_refresh_rate_comes_back(runtime):  # noqa: F811
+def test_the_normal_refresh_rate_comes_back(runtime, monkeypatch):  # noqa: F811
     async def go():
         async with Compositor(runtime, [19.2] * 10**6) as server:
             server.screen = 1, OLED
-            task = asyncio.create_task(pace.follow(APPID, pace.Matcher(), runtime))
+            matcher = pace.Matcher()
+            monkeypatch.setattr(matcher, "decide", lambda now: setattr(matcher, "target", 52))
+            task = asyncio.create_task(pace.follow(APPID, matcher, runtime))
             await asyncio.sleep(0.1)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             await asyncio.sleep(0.05)
             stopped = list(server.targets)
             server.targets.clear()
-            await pace.release(runtime)
+            await pace.release(None, runtime)
             await asyncio.sleep(0.05)
             return stopped, server.targets
 
@@ -708,8 +713,9 @@ def game(rig, play, monkeypatch):  # noqa: F811
         finally:
             play.log.append("normal")
 
-    async def release(runtime=None):
+    async def release(steam=None):
         play.log.append("released")
+        play.steam = steam
 
     monkeypatch.setattr(pace, "follow", follow)
     monkeypatch.setattr(pace, "release", release)
@@ -806,7 +812,7 @@ def test_a_working_one_is_left_alone(game):
 
 @pytest.mark.parametrize("problem", [fps.Unavailable("Only in Game Mode"), ConnectionResetError()])
 def test_no_game_mode_after_a_crash_is_fine(game, monkeypatch, problem):
-    async def release():
+    async def release(steam):
         raise problem
 
     monkeypatch.setattr(pace, "release", release)
@@ -915,5 +921,5 @@ def test_the_web_is_searched_for_smoothness_too(game, monkeypatch):
 
 def test_what_the_ai_is_told():
     told = prompt.paced(patcher.Context())
-    assert "Search the web also for this game's known fixes against uneven frame pacing" in told and "without any limit" in told and "V-Sync on" in told
+    assert "Search the web also for this game's known fixes against uneven frame pacing" in told and "without a limit of its own" in told and "V-Sync on" in told
     assert "V-Sync" not in prompt.paced(patcher.Context(stack=[MAKO]))  # the rules for these tools say off

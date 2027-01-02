@@ -43,6 +43,7 @@ import {
   setFramegen,
   setArtifact,
   setPace,
+  setPaceBy,
   setUpgrade,
   setToggle,
   testConnection,
@@ -52,6 +53,7 @@ import { PhoneModal } from "./PhoneModal";
 import { PickGames } from "./PickGames";
 import { syncDrivers } from "./drivers";
 import { watchGames } from "./lifecycle";
+import { watchLimit } from "./limit";
 import { overlayShown, renewOverlay, showOverlay } from "./overlay";
 
 const PROVIDERS: { data: Provider; label: string }[] = [
@@ -68,6 +70,12 @@ const SEARCH_PROVIDERS: { data: SearchProvider; label: string }[] = [
   { data: "tavily", label: "Tavily" },
   { data: "brave", label: "Brave Search" },
   { data: "duckduckgo", label: "DuckDuckGo Free" },
+];
+
+const PACE_BY = [
+  { data: 0, label: "Game + Steam's Frame Limit", text: "Steam's Frame Limit stays on. When the game runs slower than that, the screen follows the game." },
+  { data: 1, label: "Only the game's FPS", text: "The screen follows the game. Steam's Frame Limit is off while you play and comes back afterwards." },
+  { data: 2, label: "Only Steam's Frame Limit", text: "The screen stays at the limit you set in Steam's Performance tab, even if the game runs slower." },
 ];
 
 const STATUS: Record<Status, { text: string; color: string }> = {
@@ -747,11 +755,23 @@ function Content() {
             <PanelSectionRow>
               <ToggleField
                 label="Console Smoothness"
-                description="Your screen's refresh rate follows the game's FPS, so every frame stays equally long. No FPS limit. Works at once, also with generated frames. Without frame generation, V-Sync on in the game's menu makes it smoothest. Leave Steam's Frame Limit off."
+                description="Your screen's refresh rate follows the game's FPS, so every frame stays equally long. It works together with Steam's Frame Limit and sets none of its own. Works at once, also with generated frames. Without frame generation, V-Sync on in the game's menu makes it smoothest."
                 checked={!!game.pace}
                 onChange={(value) => act(setPace(game.appid, value))}
               />
             </PanelSectionRow>
+            {game.pace && (
+              <PanelSectionRow>
+                <DropdownItem
+                  layout="below"
+                  label="Smoothness Follows"
+                  description={PACE_BY[game.pace_by ?? 0].text}
+                  rgOptions={PACE_BY}
+                  selectedOption={game.pace_by ?? 0}
+                  onChange={(option) => act(setPaceBy(game.appid, option.data))}
+                />
+              </PanelSectionRow>
+            )}
             {game.status !== "new" && game.upgradable && settings.driver && (
               <PanelSectionRow>
                 <DropdownItem
@@ -797,6 +817,7 @@ function Content() {
 
 export default definePlugin(() => {
   const stopWatching = watchGames();
+  const stopLimit = watchLimit();
   const listener = addEventListener<[record: GameRecord, toast: string]>(UPDATE_EVENT, (_record, toast) => {
     if (toast) toaster.toast({ title: "AutoOpt AI", body: toast });
     syncDrivers();
@@ -812,6 +833,7 @@ export default definePlugin(() => {
     icon: <FaMagic />,
     onDismount() {
       stopWatching();
+      stopLimit();
       removeEventListener(UPDATE_EVENT, listener);
     },
   };

@@ -146,6 +146,12 @@ class Plugin:
     async def set_pace(self, appid: str, on: bool) -> dict:
         return await self.engine.set_pace(str(appid), bool(on))
 
+    async def set_pace_by(self, appid: str, by: int) -> dict:
+        return await self.engine.set_pace_by(str(appid), int(by))
+
+    async def steam_limit(self, fps: int, limits: bool) -> None:
+        await self.engine.steam_limit(int(fps), bool(limits))
+
     async def live(self) -> dict:
         return await self.engine.live()
 

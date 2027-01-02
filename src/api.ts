@@ -61,6 +61,8 @@ export interface GameRecord {
   artifact?: number;
   /** Console Smoothness: chosen by the player. */
   pace?: boolean;
+  /** What Console Smoothness follows. 0: the game and Steam's Frame Limit, 1: only the game, 2: only Steam. */
+  pace_by?: number;
   /** Frames shown per real frame, chosen by the player. 0: AutoOpt finds out. */
   framegen?: number;
   sources?: string[];
@@ -174,6 +176,8 @@ export const menuStop = callable<[], void>("menu_stop");
 export const setFramegen = callable<[appid: string, multiplier: number], Result>("set_framegen");
 export const setArtifact = callable<[appid: string, kind: number], Result>("set_artifact");
 export const setPace = callable<[appid: string, on: boolean], Result>("set_pace");
+export const setPaceBy = callable<[appid: string, by: number], Result>("set_pace_by");
+export const steamLimit = callable<[fps: number, limits: boolean], void>("steam_limit");
 export const getLive = callable<[], Live>("live");
 export const checkCounter = callable<[], Result & { hidden?: boolean }>("counter");
 export const setUpgrade = callable<[appid: string, choice: number], Result>("set_upgrade");
