@@ -205,7 +205,9 @@ On a console, a game feels smooth because every frame stays on the screen equall
 3. **It works with the frame generator, not against it.** A frame generator times its frames itself. So AutoOpt sets no limit and forces no V-Sync when it knows that one is used. It only brings the screen to the speed at which the frames come in. Without V-Sync, more frames can be finished than the screen shows, and every lost one breaks the rhythm of real and generated frames. AutoOpt counts the finished frames too, notices that, and speeds the screen up within a few seconds. While Steam's performance overlay is open, that count is often not usable, and it takes longer.
 4. **It finds frame generation by itself.** It recognizes the threads that AMD's and Intel's libraries start while they generate frames, in the running game. LSFG-VK, MAKO, OptiScaler and NVIDIA's are found by their files and settings. ANR and HelixSR write into their logs how many frames they add, and AutoOpt reads that, so real frames are counted correctly from 2x up, also if you change it while you play. Live Check names what it found.
 5. **It stays calm.** A game that waits for the screen cannot show that it could be faster. So AutoOpt briefly tries a slightly faster rate: after 3 seconds, then less and less often, down to about once a minute. If the graphics card suddenly has less to do, it looks right away.
-6. **Steadier graphics.** The AI lowers first what causes sudden dips, and it searches the web for known fixes against uneven pacing and input lag in this game.
+6. **It gets back to Steam's Frame Limit.** The load of the graphics card tells how fast the game could be, so when a heavy scene ends, the screen goes straight back up instead of feeling its way (AMD).
+7. **More power for heavy scenes (AMD and SteamOS's own service, with Tune Graphics Driver on).** While a limiter holds a game back, the graphics card lowers its clock. If a scene then stays below the limit for a second and the card is the reason, AutoOpt raises the clock. After 3 seconds it checks whether the card really does more. If not, or if the processor needs the power more, the clock goes back to automatic, and AutoOpt waits 30 seconds to 10 minutes before it tries again. It also goes back once the limit is reached easily for 10 seconds, and when the game ends. A clock you set by hand in Steam stays as it is. This uses more battery in heavy scenes.
+8. **Steadier graphics.** The AI lowers first what causes sudden dips, and it searches the web for known fixes against uneven pacing and input lag in this game.
 
 It works at once in a running game and ends with it. Without frame generation, switch V-Sync on in the game's menu for the smoothest picture; in Direct3D 9 to 11 games AutoOpt does it from the next start, if **Tune Graphics Driver** is on and no frame generator is used. With frame generation, both settings work. V-Sync can add input lag, according to [AMD](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/docs/techniques/frame-interpolation-swap-chain.md) up to one refresh, and according to [NVIDIA](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_G.md) much more if more frames are generated than the screen can show.
 
@@ -239,6 +241,15 @@ If Steam's Frame Limit is off or at its highest value, the first two do the same
 | LCD, 50, then 43 FPS | 70% | 94% | 45.5 | 45.9 |
 | OLED, 41, then 34 FPS | 69% | 84% | 37.0 | 37.2 |
 
+With Steam's Frame Limit at 60, on the same simulated OLED screen, heavy and light scenes in turn:
+
+| Version 1.28 | Even frames, off | Even frames, on | FPS in light scenes, off | FPS in light scenes, on | The same in 1.27 |
+|---|---|---|---|---|---|
+| 47, then 80, 50 and 80 FPS | 88% | 95% | 60 and 60 | 57 and 58 | 54 and 58 |
+| Simulated 2x frame generation, 50, then 90, 52 and 90 FPS | 91% | 94% | 59 and 59 | 57 and 59 | 53 and 56 |
+
+The screen needs a moment to come back up, and that costs the last 1 to 3 FPS. The higher clock was tested with a simulated graphics card only, because the server has none.
+
 Each number is the average of 3 runs of about a minute. A frame counts as even if it stays on the screen within 15% as long as the frames around it. The generated frames came from the test game, not from FSR, XeSS, DLSS, HelixSR, ANR or LSFG-VK. Input lag was not measured for this version.
 
 **Limits**
@@ -247,7 +258,8 @@ Each number is the average of 3 runs of about a minute. A frame counts as even i
 - Below 45 FPS on the OLED and 40 on the LCD, frames need two or more refreshes each. That is better than before, but not perfect. Frame generation that lifts the game above that helps.
 - Where a frame needs several refreshes, the game can get above Steam's Frame Limit for about half a second when it suddenly gets faster. AutoOpt then brings the limit back.
 - AutoOpt reads Steam's Frame Limit from settings that Valve does not document. If a Steam version does not tell it, the screen follows the game alone, and that switches the limit off.
-- AutoOpt sets no limit, but the screen stays just below the game's speed. In the tests, up to 3% fewer frames were shown with V-Sync on, and 7 to 10% fewer with frame generation and V-Sync off. After the game suddenly got faster, the screen caught up within 5 seconds in 8 of 9 test runs. The other one took 23. With Steam's Frame Limit at 60, getting back to 60 FPS took roughly 5 to 15 seconds.
+- AutoOpt sets no limit, but the screen stays just below the game's speed. In the tests, up to 3% fewer frames were shown with V-Sync on, and 7 to 10% fewer with frame generation and V-Sync off. After the game suddenly got faster, the screen caught up within 5 seconds in 8 of 9 test runs. The other one took 23.
+- No tool can hold the limit in every scene. If a scene is too heavy even at the highest clock, or the processor is the limit, only lower graphics or generated frames close the gap. MAKO can do the latter by itself: set its **Frame Generation Type** to **Adaptive** and **Target FPS** to your limit. Live Check says so when it applies. Generated frames look smoother, but the controls do not get faster.
 - It cannot remove stutter from loading or from building shaders.
 - Nothing was tested on a physical device yet.
 

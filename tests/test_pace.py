@@ -31,10 +31,11 @@ def test_what_a_screen_can_show_evenly():
 class Game:
     """A game on a simulated screen. ``rate`` is what it could reach, ``screen`` has the refresh rates of a real one."""
 
-    def __init__(self, screen, sync=True, noise=0.0, load=True, generated=1, counted=False, overlay=0):
+    def __init__(self, screen, sync=True, noise=0.0, load=True, generated=1, counted=False, overlay=0, share=1.0):
         self.counted, self.overlay, self.handed, self.looked, self.lost = counted, overlay, 0, 0.0, 0  # overlay: its pictures per shown frame
         self.matcher, self.sync, self.noise, self.generated = pace.Matcher(screen), sync, noise, generated
         self.now, self.ready, self.shown, self.random, self.load = 0.0, 0.0, 0.0, random.Random(3), load
+        self.share = share  # of each frame's time that the graphics card works. Below 1, the processor is the limit
         self.changes, self.frames, self.asked = [], [], 0.0
         self.wrong, self.extra, self.tick = random.Random(5), 0, 0
 
@@ -68,8 +69,8 @@ class Game:
                 self.looked = self.now
                 self.extra += self.wrong.randint(2, 10) if self.wrong.random() < 0.09 else 0  # the thread wakes up for nothing at times. As often and as much as in real gamescope on a busy server
                 self.matcher.count(self.now, self.handed + self.extra)
-            if self.load and self.now - self.asked > 5:
-                self.matcher.busy(min(100, round(100 * worked / (self.now - self.asked))))
+            if self.load and self.now - self.asked >= pace.COUNT:
+                self.matcher.busy(min(100, round(100 * self.share * worked / (self.now - self.asked))))
                 self.asked, worked = self.now, 0.0
             before = self.matcher.target
             if self.matcher.decide(self.now) != before:
@@ -178,10 +179,13 @@ def test_the_load_is_a_moving_average():
     matcher = pace.Matcher(OLED)
     matcher.busy(None)
     assert matcher.load is None
-    matcher.busy(90)
-    matcher.busy(None)
+    for percent in (90, None, 50, 90):
+        matcher.busy(percent)
+    assert matcher.load is None  # too few to tell
     matcher.busy(50)
     assert matcher.load == 70
+    matcher.busy(50)
+    assert matcher.load == 60
 
 
 def test_without_v_sync_it_does_not_creep_down():
@@ -202,22 +206,21 @@ def test_it_speeds_up_again_when_the_scene_gets_lighter(load, seconds):
     assert share >= 0.95 and shown >= 0.95 * 52
 
 
-def steady(matcher, rate, begin, end):
+def steady(matcher, rate, begin, end, load=None):
     """Frames at exactly this rate. Returns the last answer."""
     for number in range(round((end - begin) * rate)):
         matcher.add(1000 / rate)
+        matcher.busy(load)
         matcher.decide(begin + number / rate)
     return matcher.target
 
 
 def test_less_work_for_the_graphics_card_is_noticed_right_away():
     matcher = pace.Matcher(OLED)
-    matcher.target, matcher.changed, matcher.wait, matcher.load, matcher.tried = 50, 0.0, pace.LONGEST_WAIT, 95, 95
-    assert steady(matcher, 50, 0, 20) == 50  # the next look is due after 48 seconds
-    matcher.load = 95 - pace.LIGHTER + 1
-    assert steady(matcher, 50, 20, 25) == 50
-    matcher.load = 95 - pace.LIGHTER
-    assert steady(matcher, 50, 25, 25.5) > 50
+    matcher.target, matcher.changed, matcher.wait, matcher.tried = 50, 0.0, pace.LONGEST_WAIT, 95
+    assert steady(matcher, 50, 0, 20, 95) == 50  # the next look is due after 48 seconds
+    assert steady(matcher, 50, 20, 25, 95 - pace.LIGHTER + 1) == 50
+    assert steady(matcher, 50, 25, 25.5, 95 - pace.LIGHTER) > 50
 
 
 def test_after_a_yes_it_goes_on_at_once():
@@ -409,8 +412,8 @@ def test_a_wrong_jump_is_not_repeated_soon():
     matcher.target, matcher.changed = 50, 0.0
     assert handed_in(matcher, 50, 70, 0, 4) in range(67, 72) and matcher.told and matcher.back == 50
     begin = matcher.changed
-    assert handed_in(matcher, 50, 50, begin, begin + 5) == 50 and matcher.doubt > begin + 5
-    assert handed_in(matcher, 50, 70, begin + 5, matcher.doubt - 0.1) == 50
+    assert handed_in(matcher, 50, 50, begin, begin + 5) == 50 and matcher.counter.until > begin + 5
+    assert handed_in(matcher, 50, 70, begin + 5, matcher.counter.until - 0.1) == 50
 
 
 def test_a_moment_with_more_frames_is_no_reason():
@@ -781,19 +784,22 @@ def test_after_a_crash_the_screen_gets_its_normal_rate(game):
     assert game.log == ["released"]
 
 
-def test_the_screen_learns_how_busy_the_graphics_card_is(game, monkeypatch):
-    switch(game)
+@pytest.mark.parametrize("pause, looks", [(0, 30), (60, 1)])
+def test_the_screen_learns_how_busy_the_graphics_card_is(runtime, monkeypatch, pause, looks):  # noqa: F811
+    """Several times a second. Every 5 seconds, as the play test does it, would be too slow for a new scene."""
+    matcher, seen = pace.Matcher(), []
     monkeypatch.setattr(detector, "gpu_busy", lambda: 73)
+    monkeypatch.setattr(pace, "COUNT", pause)
+    monkeypatch.setattr(matcher, "busy", seen.append)
 
     async def go():
-        game.rig.running.add(APPID)
-        await game.rig.engine.watch_fps()
-        load = game.rig.engine._pacing[APPID][1].load
-        game.rig.running.clear()
-        await game.rig.engine.watch_fps()
-        return load
+        async with Compositor(runtime, [19.2] * 30) as server:
+            server.screen = 1, OLED
+            with pytest.raises((EOFError, OSError)):
+                await pace.follow(APPID, matcher, runtime)
 
-    assert asyncio.run(go()) == 73 and not game.rig.engine._pacing
+    asyncio.run(go())
+    assert len(seen) >= looks and set(seen) == {73} and (looks > 1 or len(seen) == 1)
 
 
 def test_a_working_one_is_left_alone(game):

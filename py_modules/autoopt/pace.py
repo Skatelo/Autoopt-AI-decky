@@ -24,7 +24,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import fps
+from . import detector, fps
 
 LOWEST = 24  # below it, no refresh rate makes a game smooth
 WINDOW = 2.0  # seconds that decide
@@ -33,6 +33,7 @@ HITCH = 250  # ms: loading, not pacing
 EVEN = 0.9  # share of the frames for an even picture
 FIRST_WAIT, LONGEST_WAIT = 3.0, 48.0  # seconds between two looks whether the game could go faster
 FIRST_PAUSE = 12.0  # seconds without the counter after it was wrong. Twice as long each time, until it is right
+LOAD_PAUSE = 6.0  # the same for the card's load, which also learns from it
 STEP = 0.06  # a small one first, because most of the time the answer is no. Twice as much after every yes
 CLOSE, LOOSE = 0.97, 0.75  # share of the refreshes that must bring a new frame. Less if the frames come unevenly by themselves
 SAME = 0.13  # a slower screen changed that share by less: the frames come unevenly by themselves
@@ -40,9 +41,18 @@ SPARE = 0.08  # how much that share may fall before the game counts as slower
 MORE = 1.03  # this many more frames on a faster screen: the slower one held the game back
 UNSURE = 4.0  # seconds to wait for a clear picture, while a scene changes
 LIGHTER = 12  # percent points less work for the graphics card: worth a look right away
+LOOKS = 4  # at the card's load make one reading. A single one jumps around
+ROOM = 0.97  # share of the FPS that the load promises
+SURE, LATEST = 0.5, 1.5  # seconds that the promise must hold, and after which the load need not be steady any more
+FULL = 95  # percent: the card has no more to give, so a faster screen would only look worse
 FASTER = 1.05  # this many more frames than refreshes come in: the screen is too slow
 SEEN = 0.85  # share of the incoming frames that must reach the screen. Otherwise others are counted too, such as the performance overlay
-COUNT = 0.25  # seconds between two looks at the counter
+COUNT = 0.25  # seconds between two looks at the counter and the card's load
+MISSED, HELD = 0.95, 0.97  # share of Steam's limit: a scene is too heavy, and it is reached
+BUSY, EASY = 90, 70  # percent: the graphics card is what slows the game down, and it has time to spare
+HEAVY, CHECK, CALM = 1.0, 3.0, 10.0  # seconds: before the clock is raised, until it must have helped, and until it may go down again
+GAIN = 1.05  # what the high clock must bring, or it only costs battery
+BOOST_PAUSE, BOOST_LONGEST = 30.0, 600.0  # seconds without it after it did not help
 REPEAT = 10  # seconds: Steam sets the refresh rate too, for example when its menu opens
 
 # For Direct3D 9 to 11 on top: V-Sync, so that the game moves in step with the screen, and one frame less in the queue.
@@ -73,6 +83,21 @@ def even(frames: list[float]) -> float:
     return sum(abs(ms - middle) <= 0.15 * middle for ms in frames) / len(frames)
 
 
+class Hint:
+    """Something that says how fast the game could be. Each time it was wrong, it has to be quiet for twice as long."""
+
+    def __init__(self, first: float, longest: float = LONGEST_WAIT):
+        self.first = self.pause = first
+        self.longest = longest
+        self.until = 0.0
+
+    def wrong(self, now: float) -> None:
+        self.until, self.pause = now + self.pause, min(2 * self.pause, self.longest)
+
+    def right(self) -> None:
+        self.pause = self.first
+
+
 class Matcher:
     """Frames go in, the target for the screen comes out. 0: its normal refresh rate."""
 
@@ -100,13 +125,15 @@ class Matcher:
         self.target, self.back = 0, 0  # back: where to return if a faster rate does not work out
         self.wait, self.step = FIRST_WAIT, STEP
         self.need, self.before, self.share, self.had = CLOSE, 0, 0.0, 0.0  # before: the target that looked a little too fast. share: how many of its refreshes brought a new frame. had: the frames per second before a look at a faster one
-        self.load = self.tried = None  # how busy the graphics card is, and was when a faster rate did not work out
+        self.tried = self.spent = None  # how busy the graphics card was when a faster rate did not work out, and when the game last ran as fast as it could
+        self.loads: deque[int] = deque(maxlen=LOOKS)  # since the last change
         self.frames: deque[float] = deque()  # since the last change
         self.counts: deque[tuple[float, int]] = deque()  # when, and how many frames had come in by then
-        self.others, self.more, self.told = 1.0, None, False  # others: how many times too high the counter is. told: the counter asked for this rate
-        self.doubt, self.pause = 0.0, FIRST_PAUSE  # until when the counter may not ask again, and how long after the next wrong one
+        self.others, self.more = 1.0, None  # others: how many times too high the counter is
+        self.counter, self.card = Hint(FIRST_PAUSE), Hint(LOAD_PAUSE)
+        self.told: Hint | None = None  # which of them asked for this rate
         self.recent: deque[float] = deque(maxlen=200)
-        self.changed = self.held = self.slow = None
+        self.changed = self.held = self.slow = self.roomy = None
         self.follows = False  # the screen waits for each frame by itself (VRR)
 
     def add(self, ms: float) -> None:
@@ -147,7 +174,19 @@ class Matcher:
 
     def busy(self, percent: int | None) -> None:
         if percent is not None:
-            self.load = percent if self.load is None else (self.load + percent) / 2
+            self.loads.append(percent)
+
+    @property
+    def load(self) -> float | None:
+        return sum(self.loads) / LOOKS if len(self.loads) == LOOKS else None
+
+    def _room(self, rate: float) -> float:
+        """The FPS this game could reach, going by the work that the graphics card has with each frame. 0 if unknown.
+
+        Measured against the load when nothing held the game back. If the processor was the limit then, the load per frame is
+        the same now, and the result is no more than the FPS there are. A card that clocks down looks busier, so that errs low.
+        """
+        return rate * self.spent / max(self.load, 1) if self.spent and self.load is not None else 0
 
     def _rate(self) -> float:
         """Frames per second, but one hitch does not make a slow game."""
@@ -156,12 +195,28 @@ class Matcher:
 
     def _beyond(self) -> bool:
         """Has the game been faster than the player wants for half a second? Possible where each frame has several refreshes."""
+        return self.latest(500) > 1.05 * self.end
+
+    def latest(self, span: float) -> float:
+        """Frames per second in the last milliseconds. 0 if there are not that many yet."""
         spent = frames = 0
         for ms in reversed(self.recent):
             spent, frames = spent + ms, frames + 1
-            if spent >= 500:
-                return 1000 * frames / spent > 1.05 * self.end
-        return False
+            if spent >= span:
+                return 1000 * frames / spent
+        return 0
+
+    @property
+    def goal(self) -> int:
+        """The FPS that Steam's limit asks for. 0 if the player set none, or does not want it here.
+
+        The highest value is no wish on a screen that can go lower. With one fixed refresh rate, it is the only even one."""
+        fps, limits = self.steam or (0, False)
+        return fps if limits and self.by != GAME and (self.chosen or len(self.rates) < 2) else 0
+
+    def waits(self, rate: float) -> bool:
+        """Does the game wait for the screen or the limiter? Then its FPS do not tell how fast it could be."""
+        return rate >= MISSED * min(self.goal, self._most() or self.goal)
 
     def _off_beat(self) -> float:
         """Share of the frames that stay for other times than one, two or more whole refreshes. Only VRR that is switched on can do that."""
@@ -187,10 +242,11 @@ class Matcher:
         return below if below >= 0.9 * rate and (self.end or refresh(below, self.rates) < self.top) else 0
 
     def _go(self, target: int, now: float, back: int = 0) -> int:
-        self.target, self.back, self.told = target, back, False
-        self.changed, self.held, self.before, self.slow, self.more = now, None, 0, None, None
+        self.target, self.back, self.told = target, back, None
+        self.changed, self.held, self.before, self.slow, self.more, self.roomy = now, None, 0, None, None, None
         self.frames.clear()
         self.counts.clear()
+        self.loads.clear()
         return target
 
     def decide(self, now: float) -> int:
@@ -203,6 +259,7 @@ class Matcher:
         if now - self.changed < SETTLE:
             self.frames.clear()
             self.counts.clear()
+            self.loads.clear()
             return self.target
         if sum(self.frames) < 1000:
             return self.target
@@ -215,10 +272,16 @@ class Matcher:
             return self._go(0, now) if self.target else 0
         rate, target = self._rate(), self.target or self.top
         full, incoming = sum(self.frames) >= 0.95 * WINDOW * 1000, self._incoming(rate)
-        skips = self.target > 0 and self._most() == target and incoming > FASTER * target and now >= self.doubt
+        skips = self.target > 0 and self._most() == target and incoming > FASTER * target and now >= self.counter.until
         self.more = (self.more or now) if skips else None
         if skips and now - self.more >= 1:
-            return self._jump(now, rate, incoming)
+            return self._jump(now, rate, incoming, self.counter)
+        if rate < CLOSE * target and self.load is not None:  # nothing holds the game back
+            self.spent = self.load
+        room = ROOM * self._room(rate) if self.target and rate >= CLOSE * target and now >= self.card.until else 0
+        self.roomy = (self.roomy or now) if room > FASTER * target else None
+        if self.roomy and now - self.roomy >= (SURE if room >= self.top or max(self.loads) - min(self.loads) <= LIGHTER else LATEST):
+            return self._jump(now, rate, max(room, incoming), self.card)  # a load that still falls promises too little
         if self.back and rate < CLOSE * target and (full or not self.told):  # the faster screen did not work out
             self.step, fit = STEP, self._fit(rate)
             if fit > 1.03 * self.back or 0 < fit < 0.9 * self.back and self._settled():  # but the game is faster than before, or much slower by now
@@ -230,7 +293,7 @@ class Matcher:
                 return self.target
             self.wait, self.tried = min(2 * self.wait, LONGEST_WAIT), self.load
             if self.told:
-                self.doubt, self.pause = now + self.pause, min(2 * self.pause, LONGEST_WAIT)
+                self.told.wrong(now)
             return self._go(self.back, now)
         if full and self.before and abs(rate / target - self.share) < SAME and rate < 0.98 * target:  # slower did not help, so the frames come unevenly by themselves
             self.need = max(self.share, rate / target) - SPARE  # going on would slow the screen down step by step, and the game with it
@@ -246,28 +309,34 @@ class Matcher:
             return fit
         self.slow = None
         if not self.target or not full:
+            if full and self.told:
+                self.told.right()
             self.back = self.back if self.target else 0
             return self.target
         if self.back:
             self.wait, self.step = FIRST_WAIT, 2 * self.step
-            self.pause = FIRST_PAUSE if self.told else self.pause
+            if self.told:
+                self.told.right()
+            if self.told is self.card:  # it said how far, so there is no more to find right now
+                self.back = 0
+                return self.target
             return self._climb(now, incoming, skips)
         if rate > 1.03 * target:  # only possible where each frame has more than one refresh
             return self._go(self._fit(incoming), now)
         self.held = self.held or now
-        if self.tried is not None and self.load <= self.tried - LIGHTER:
+        if self.tried is not None and self.load is not None and self.load <= self.tried - LIGHTER:
             self.wait, self.tried = FIRST_WAIT, None
-        if self._most() == target and now - self.held >= self.wait:
+        if self._most() == target and not self.roomy and now - self.held >= (LONGEST_WAIT if self.load is not None and self.load >= FULL else self.wait):
             return self._climb(now, incoming)
         return self.target
 
-    def _jump(self, now: float, rate: float, incoming: float) -> int:
-        """Frames get lost, so the right rate is known and nothing has to be tried out."""
+    def _jump(self, now: float, rate: float, incoming: float, hint: Hint) -> int:
+        """The right rate is known, and nothing has to be tried out: frames get lost, or the graphics card has too little to do."""
         before, fit = self.target, self._fit(incoming)
         if fit and fit <= before:
             return before
         self._go(fit, now, before)
-        self.told, self.had = True, rate
+        self.told, self.had = hint, rate
         return fit
 
     def _climb(self, now: float, incoming: float, skips: bool = False) -> int:
@@ -322,6 +391,55 @@ class Matcher:
         return "Adjusting", text
 
 
+class Boost:
+    """Raises the graphics card's clock while a scene is too heavy for Steam's limit. The card's own control lowers it while
+    the limiter holds the game back, and on some devices it comes back too late or not far enough.
+
+    On a handheld, the processor and the card share the power, so a high clock can also make a game slower. That is why it
+    has to prove itself each time. What counts is the work per percent of load: the FPS alone say nothing while the screen
+    follows the game."""
+
+    def __init__(self):
+        self.on, self.changed, self.before, self.proven = False, 0.0, 0.0, False
+        self.why, self.since = "", 0.0  # why it should change, and since when
+        self.hint = Hint(BOOST_PAUSE, BOOST_LONGEST)
+
+    def off(self, now: float, helped: bool) -> None:
+        self.on, self.why = False, ""
+        if helped:
+            self.hint.right()
+        else:
+            self.hint.wrong(now)
+
+    def decide(self, now: float, rate: float, matcher: Matcher, load: float | None) -> bool:
+        goal = matcher.goal
+        if not goal or load is None:  # nothing to hold, or the card does not tell
+            self.on, self.why = False, ""
+            return False
+        if not rate or self.on and now - self.changed < CHECK:
+            return self.on
+        work, missed = rate / max(load, 1), rate < MISSED * goal
+        if self.on and not self.proven:
+            if work < GAIN * self.before and rate < HELD * goal:
+                self.off(now, helped=False)
+                return False
+            self.proven = True
+        if not self.on:
+            why, wait = "heavy" if missed and load >= BUSY and now >= self.hint.until else "", HEAVY
+        elif missed and load < BUSY and not matcher.waits(rate):  # now the processor is the limit, and could use the power itself
+            why, wait = "processor", 2 * HEAVY
+        else:
+            why, wait = "calm" if rate >= HELD * goal and load <= EASY else "", CALM
+        if why != self.why:
+            self.why, self.since = why, now
+        if why and now - self.since >= wait:
+            if why == "heavy":
+                self.on, self.changed, self.before, self.proven, self.why = True, now, work, False, ""
+            else:
+                self.off(now, helped=why == "calm")
+        return self.on
+
+
 def _counter(writer: asyncio.StreamWriter) -> Path | None:
     """Where Linux counts the wake-ups of gamescope's thread that waits for finished frames."""
     try:
@@ -360,9 +478,12 @@ async def follow(appid: str, matcher: Matcher, runtime: Path | None = None) -> N
             matcher.add(event)
             now = time.monotonic()
             if counter and now - looked >= COUNT:
-                looked, total = now, _handed_in(counter)
+                total = _handed_in(counter)
                 if total is not None:
                     matcher.count(now, total)
+            if now - looked >= COUNT:
+                looked = now
+                matcher.busy(await asyncio.to_thread(detector.gpu_busy))
             matcher.decide(now)
             wanted = matcher.request()
             if matcher.stale:  # as long as nothing was sent, what Steam asked for is still in place

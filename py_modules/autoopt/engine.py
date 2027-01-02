@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from .store import GameStore, Settings
 
 WATCH_SECONDS = 30
 TICK_SECONDS = 5
+HOLD_SECONDS = 0.5  # between two looks whether a scene is too heavy for Steam's Frame Limit
 LIVE_SECONDS = 3  # of play behind one live reading in the panel
 COUNTER_SECONDS = 2  # the FPS counter's program must survive this long
 SETTLE_SECONDS = 4  # games and launchers may still be writing their config right after exit
@@ -90,6 +92,8 @@ class Engine:
         self.clock = drivers.Clock()
         self._clocked = ""  # the running game whose clock was looked at
         self._trial: drivers.Trial | None = None
+        self._boosted = False  # is the clock raised for a heavy scene right now?
+        self._clocking = asyncio.Lock()
         self._pacing: dict[str, tuple[asyncio.Task, pace.Matcher]] = {}  # the running game the screen follows
         self._pace_problem = ""
         self._steam: tuple[int, bool] | None = None  # the Frame Limit or refresh rate that the player set in Steam
@@ -833,9 +837,8 @@ class Engine:
             await self._stop_measuring(appid)
             await self._check_start(appid)
             await self._after_play(appid)
-        load = await asyncio.to_thread(detector.gpu_busy) if self._meters or self._pacing else None
+        load = await asyncio.to_thread(detector.gpu_busy) if self._meters else None
         for appid, (_, matcher) in self._pacing.items():
-            matcher.busy(load)
             # For the verdict after the game, when Steam may show another profile's limit.
             self.store.games[appid]["limit"] = 0 if matcher.by == pace.GAME else matcher.chosen
         for _, meter, _ in self._meters.values():
@@ -1258,8 +1261,40 @@ class Engine:
         for appid in wanted - self._pacing.keys():
             self._fitted.touch()
             matcher = pace.Matcher()
-            self._pacing[appid] = asyncio.create_task(pace.follow(appid, matcher)), matcher
+            self._pacing[appid] = asyncio.create_task(self._pace(appid, matcher)), matcher
             self._tell_pace()
+
+    async def _pace(self, appid: str, matcher: pace.Matcher) -> None:
+        holding = asyncio.create_task(self._hold_limit(appid, matcher))
+        try:
+            await pace.follow(appid, matcher)
+        finally:
+            holding.cancel()
+            problem = (await asyncio.gather(holding, return_exceptions=True))[0]
+            if isinstance(problem, Exception):
+                self._log.warning("The graphics clock could not help to hold the limit: %r", problem)
+            if self._boosted:
+                await self.release_clock()
+
+    async def _hold_limit(self, appid: str, matcher: pace.Matcher) -> None:
+        """More clock for the graphics card in scenes that are too heavy for Steam's Frame Limit, and only there."""
+        boost, loads = pace.Boost(), deque(maxlen=4)
+        while True:
+            await asyncio.sleep(HOLD_SECONDS)
+            loads.append(await asyncio.to_thread(detector.gpu_busy))
+            now = time.monotonic()
+            if boost.on and not self._boosted:  # it was given back for another reason
+                boost.off(now, helped=False)
+            tested = self.store.games.get(appid, {}).get("clock")  # the test over 11 minutes knows better, whatever it found
+            load = None if None in loads or tested or self._trial or not self.settings.driver else sum(loads) / len(loads)
+            if boost.decide(now, matcher.latest(1000), matcher, load) == self._boosted:
+                continue
+            if self._boosted:
+                await self.release_clock()
+            elif await self.clock.level() == "auto" and await self._raise_clock():  # otherwise the player set it by hand
+                self._boosted = True
+            elif self._held.exists():  # refused. At the next look, the same as if it was given back
+                await self.release_clock()
 
     async def release_screen(self) -> None:
         """Back to the normal refresh rate, also after a crash."""
@@ -1309,7 +1344,15 @@ class Engine:
         if appid not in self._pacing:
             return "Starting", "This takes a few seconds."
         matcher = self._pacing[appid][1]
-        return ("Not possible", self._pace_problem) if self._pace_problem and not matcher.recent else matcher.state()
+        if self._pace_problem and not matcher.recent:
+            return "Not possible", self._pace_problem
+        title, text = matcher.state()
+        if self._boosted:
+            text += f" The graphics clock is raised for this heavy scene, to get back to {matcher.goal} FPS."
+        mako = next((item for item in clarity.generators(record.get("stack", [])) if item["id"] == "mako"), {})
+        if mako.get("multiplier") and matcher.goal >= 30 and 0 < matcher.latest(1000) < pace.MISSED * matcher.goal:
+            text += f" MAKO can fill such gaps: set its Frame Generation Type to Adaptive and Target FPS to {matcher.goal}."
+        return title, text
 
     async def counter(self) -> dict:
         """Steam says that its FPS counter is on. Is it really drawn? A program of its own does that, and it can crash."""
@@ -1334,16 +1377,19 @@ class Engine:
         self._trial = None
         for _, meter, _ in self._meters.values():
             meter.sink = None
-        if self._held.exists():
-            level = await self.clock.level()
-            if not level or level == "high" and not await self.clock.set("auto"):
-                self._log.warning("The graphics clock could not be set back to automatic")
-                return
-            self._held.unlink(missing_ok=True)
+        async with self._clocking:
+            self._boosted = False
+            if self._held.exists():
+                level = await self.clock.level()
+                if not level or level == "high" and not await self.clock.set("auto"):
+                    self._log.warning("The graphics clock could not be set back to automatic")
+                    return
+                self._held.unlink(missing_ok=True)
 
     async def _raise_clock(self) -> bool:
-        self._held.touch()
-        return await self.clock.set("high")
+        async with self._clocking:
+            self._held.touch()
+            return await self.clock.set("high")
 
     async def _tune_clock(self, appid: str) -> None:
         """Called every 5 seconds while one game runs: use the clock that was found best, or test it."""
@@ -1351,6 +1397,8 @@ class Engine:
         _, meter, phase = self._meters[appid]
         if self._trial:
             await self._try_clock(appid, record, meter)
+            return
+        if self._boosted:  # for one scene, which says nothing about the whole game
             return
         if not self.settings.driver or self._clocked == appid or phase != "after" or record.get("warmup") or self._generated(record):
             return
