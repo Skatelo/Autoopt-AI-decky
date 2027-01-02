@@ -43,6 +43,8 @@ There are at most 3 corrections per game, each with its own AI request, and the 
 2. In Decky, turn on **Settings > General > Developer mode**.
 3. Choose **Developer > Install Plugin from ZIP** and pick the file.
 
+To update, do the same again. Your settings are kept. **If Decky hangs at "Installing plugin"** (the update from 1.26.0 to 1.27.0 did that with Decky 4.0.0 and older): restart the device and install the newest version.
+
 > Tested with Decky Loader 4.0.0 and a synthetic Steam library, not yet on a physical Steam Deck or another SteamOS PC. Start with one single-player game.
 
 ## Which devices
@@ -369,7 +371,7 @@ Needs Node.js 16.14+, pnpm 9, Python 3 and Rust.
 ```bash
 pnpm i && pnpm run build
 rustup target add x86_64-unknown-linux-musl
-pnpm run build:rust   # creates bin/autoopt-watch
+pnpm run build:rust   # creates bin/autoopt-scan
 pnpm run package   # creates out/autoopt-ai-v<version>.zip
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest
@@ -377,7 +379,7 @@ pnpm run test:ui
 pnpm run typecheck
 ```
 
-**Why Rust, and where.** While a game runs, AutoOpt looks through all processes every 5 seconds: is the game still open, and does it generate frames? In Python that took about 420 ms of processor time per minute of play on a PC with 410 processes, in pieces of up to 16 ms, during which the same Python could not time the frames. `autoopt-watch`, a 430 KB program in Rust without dependencies, needs about 190 ms, and Python is free after 0.2 ms. It only reads, and it ends with the plugin. Where it cannot run, for example on an ARM processor, Python does the same work, and the tests compare the answers of both. The code for each frame stays in Python: it takes 0.02 ms, so there is little to win.
+**Why Rust, and where.** While a game runs, AutoOpt looks through all processes every 5 seconds: is the game still open, and does it generate frames? In Python that took about 420 ms of processor time per minute of play on a PC with 410 processes, in pieces of up to 16 ms, during which the same Python could not time the frames. `autoopt-scan`, a 430 KB program in Rust without dependencies, needs about 190 ms, and Python is free after 0.2 ms. It only reads, and it ends with the plugin. Where it cannot run, for example on an ARM processor, Python does the same work, and the tests compare the answers of both. The code for each frame stays in Python: it takes 0.02 ms, so there is little to win.
 
 To publish a release, raise `version` in `package.json` and push to `main`. GitHub Actions tests and builds it, then creates the tag and the release with the ZIP. If a test fails, nothing is published.
 
@@ -386,8 +388,8 @@ To publish a release, raise `version` in `package.json` and push to `main`. GitH
 | `main.py` | Methods called by the UI |
 | `py_modules/autoopt/engine.py` | Triggers, queue and the optimization pipeline |
 | `py_modules/autoopt/detector.py` | Steam libraries, hardware, config files, plugin stack |
-| `rust/` | `autoopt-watch`: looks through the running processes |
-| `py_modules/autoopt/native.py` | Starts `autoopt-watch` and asks it |
+| `rust/` | `autoopt-scan`: looks through the running processes |
+| `py_modules/autoopt/native.py` | Starts `autoopt-scan` and asks it |
 | `py_modules/autoopt/shortcuts.py` | Non-Steam games: Heroic, Lutris and plain `.exe` |
 | `py_modules/autoopt/fps.py` | FPS measurement through gamescope, before/after verdict |
 | `py_modules/autoopt/drivers.py` | Driver options and the graphics clock test |

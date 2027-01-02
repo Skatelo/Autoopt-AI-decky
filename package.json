@@ -1,11 +1,11 @@
 {
   "name": "autoopt-ai",
-  "version": "1.27.0",
+  "version": "1.27.1",
   "description": "Zero-touch AI graphics config optimizer for SteamOS",
   "type": "module",
   "scripts": {
     "build": "rollup -c",
-    "build:rust": "cargo build --release --locked --target x86_64-unknown-linux-musl --manifest-path rust/Cargo.toml && install -D rust/target/x86_64-unknown-linux-musl/release/autoopt-watch bin/autoopt-watch",
+    "build:rust": "cargo build --release --locked --target x86_64-unknown-linux-musl --manifest-path rust/Cargo.toml && install -D rust/target/x86_64-unknown-linux-musl/release/autoopt-scan bin/autoopt-scan",
     "watch": "rollup -c -w",
     "typecheck": "tsc --noEmit",
     "test": "python3 -B -m pytest -q",

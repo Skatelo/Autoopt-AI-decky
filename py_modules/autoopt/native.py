@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import select
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -32,6 +33,7 @@ class Helper:
                     self._process = subprocess.Popen(
                         self._command, bufsize=0, cwd="/", env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     )
+                    self._free()
                 self._process.stdin.write(" ".join(question).encode() + b"\n")
                 if select.select([self._process.stdout], [], [], WAIT)[0]:
                     answer = self._process.stdout.readline()
@@ -43,6 +45,15 @@ class Helper:
             self._stop()
             self._tries -= 1
             return None
+
+    def _free(self) -> None:
+        """Linux does not let an update write to a running program, and Decky hangs then. So a copy takes the place of its file."""
+        path, copy = self._command[0], self._command[0] + ".new"
+        try:
+            shutil.copy2(path, copy)
+            os.replace(copy, path)
+        except OSError:
+            Path(copy).unlink(missing_ok=True)
 
     def _stop(self) -> None:
         if process := self._process:
@@ -57,4 +68,4 @@ class Helper:
             self._stop()
 
 
-helper = Helper(Path(__file__).resolve().parents[2] / "bin/autoopt-watch")
+helper = Helper(Path(__file__).resolve().parents[2] / "bin/autoopt-scan")

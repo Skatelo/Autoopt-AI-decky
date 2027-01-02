@@ -2,7 +2,9 @@
 import asyncio
 import os
 import random
+import shutil
 import threading
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -10,7 +12,7 @@ from test_engine import rig  # noqa: F401
 
 from autoopt import detector, native
 
-BIN = Path(__file__).resolve().parent.parent / "bin/autoopt-watch"
+BIN = Path(__file__).resolve().parent.parent / "bin/autoopt-scan"
 needs_helper = pytest.mark.skipif(not BIN.exists() and not os.environ.get("CI"), reason="run: pnpm run build:rust")
 
 
@@ -164,6 +166,40 @@ def test_it_ends_with_the_plugin():
     assert helper._process.wait(5) == 0
 
 
+@needs_helper
+def test_an_update_can_overwrite_the_running_helper(tmp_path):
+    """Decky 4.0.0 and older unpack a ZIP over the running plugin. Linux refuses to write to a running program, and then Decky hangs."""
+    path = tmp_path / "plugin/helper"
+    path.parent.mkdir()
+    shutil.copy2(BIN, path)
+    with zipfile.ZipFile(tmp_path / "update.zip", "w") as update:
+        update.write(BIN, "helper")
+    helper = native.Helper(path)
+    for _ in range(3):  # also after each new start
+        assert helper.ask("games") is not None
+        process = helper._process
+        assert list(path.parent.iterdir()) == [path] and path.read_bytes() == BIN.read_bytes() and os.access(path, os.X_OK)
+        zipfile.ZipFile(tmp_path / "update.zip").extractall(path.parent)
+        assert helper.ask("games") is not None and helper._process is process
+        helper.close()
+
+
+@needs_helper
+@pytest.mark.parametrize("broken", ["copy2", "replace"])
+def test_it_works_where_its_file_cannot_be_changed(tmp_path, monkeypatch, broken):
+    path = tmp_path / "plugin/helper"
+    path.parent.mkdir()
+    shutil.copy2(BIN, path)
+
+    def fail(*_):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(native.shutil if broken == "copy2" else native.os, broken, fail)
+    helper = native.Helper(path)
+    assert helper.ask("games") is not None and list(path.parent.iterdir()) == [path]
+    helper.close()
+
+
 # ---------------------------------------------------------------- without it
 
 
@@ -201,6 +237,11 @@ def test_a_lost_permission_is_set_again(tmp_path):
     (tmp_path / "helper").chmod(0o644)
     assert helper.ask("games") == "yes"
     helper.close()
+
+
+def test_the_plugin_looks_where_the_helper_is_built():
+    """Otherwise Python would do its work, and nobody would notice."""
+    assert native.helper._command == [str(BIN)]
 
 
 def test_both_know_the_same_threads():

@@ -46,7 +46,7 @@ def test_zip_layout(tmp_path, monkeypatch):
 
     import package
 
-    for name in ("plugin.json", "package.json", "main.py", "LICENSE", "README.md", "dist/index.js", "bin/autoopt-watch", "py_modules/autoopt/engine.py"):
+    for name in ("plugin.json", "package.json", "main.py", "LICENSE", "README.md", "dist/index.js", "bin/autoopt-scan", "py_modules/autoopt/engine.py"):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text('{"version": "1.2.3"}')
@@ -56,5 +56,6 @@ def test_zip_layout(tmp_path, monkeypatch):
     names = zipfile.ZipFile(path).namelist()
     assert path.name == "autoopt-ai-v1.2.3.zip"
     assert "autoopt-ai/plugin.json" in names and "autoopt-ai/dist/index.js" in names
-    assert "autoopt-ai/bin/autoopt-watch" in names
+    assert "autoopt-ai/bin/autoopt-scan" in names
+    assert "autoopt-ai/bin/autoopt-watch" not in names  # runs in 1.26.0 and 1.27.0 while they are updated, so it cannot be overwritten
     assert not any("keys.env" in name for name in names)
