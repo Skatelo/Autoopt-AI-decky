@@ -1,9 +1,13 @@
 import asyncio
+import inspect
 import logging
 import re
 from pathlib import Path
 
 import pytest
+from conftest import APPID
+
+from test_pairing import mako, standalone
 
 from autoopt import ai_client, drivers, net, pace
 from autoopt.engine import Engine
@@ -130,3 +134,23 @@ def test_switching_driver_tuning_off_is_saved_and_lowers_the_clock(plugin, tmp_p
     assert Settings(engine.settings_dir).driver is False
     asyncio.run(plugin.set_toggle("api_keys", True))  # only the switches can be set this way
     assert engine.settings.api_keys == {}
+
+
+def test_the_ui_only_calls_what_is_there():
+    source = (Path(__file__).parent.parent / "src/api.ts").read_text()
+    names = re.findall(r'= callable<.*>\("(\w+)"\)', source)
+    assert len(names) == source.count("= callable<") and {"game_starting", "set_pair"} <= set(names)
+    assert [name for name in names if not inspect.iscoroutinefunction(getattr(Plugin, name, None))] == []
+
+
+def test_anr_and_mako_from_the_ui(plugin, world):
+    path = standalone(world)
+    mako(world)
+    asyncio.run(plugin.game_starting(int(APPID)))  # the AppID can be a number here
+    assert b"fg = 0" in path.read_bytes() and plugin.engine.store.games[APPID]["paired"]
+    assert asyncio.run(plugin.set_pair(int(APPID), 0))["ok"]
+    assert b"fg = 1" in path.read_bytes() and plugin.engine.store.games[APPID]["pair"] is False
+    asyncio.run(plugin.game_starting(APPID))
+    assert b"fg = 1" in path.read_bytes()  # the player's choice is kept
+    assert asyncio.run(plugin.set_pair(APPID, True))["ok"]
+    assert b"fg = 0" in path.read_bytes()
